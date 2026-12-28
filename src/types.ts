@@ -11,6 +11,7 @@ export type PlayerIndex = 0 | 1;
 export type AnimStateKey =
   | 'Idle'
   | 'Run'
+  | 'ServeToss'
   | 'Charge_L'
   | 'Charge_R'
   | 'Swing_L'
@@ -216,6 +217,7 @@ export interface PlayerInputSnapshot {
   buttonBPressed: boolean;
   buttonLBPressed: boolean;
   buttonRBPressed: boolean;
+  buttonStartPressed: boolean;
   dpadLeft: boolean;
   dpadRight: boolean;
   dpadUp: boolean;
@@ -264,6 +266,16 @@ export interface PlayerRuntimeHUD {
   isAi: boolean;
 }
 
+export interface CalloutState {
+  id: number;
+  text: string;
+  subText: string;
+  color: string;
+  accentBg: string;
+  remaining: number;
+  duration: number;
+}
+
 export interface GameHUDState {
   screen: ScreenMode;
   homeCursor: 0 | 1;
@@ -276,10 +288,14 @@ export interface GameHUDState {
   serverIndex: PlayerIndex;
   winnerIndex: PlayerIndex | null;
   paused: boolean;
+  pauseCursor: number;
   muted: boolean;
   fps: number;
   bannerText: string;
   bannerColor: string;
+  callout: CalloutState | null;
+  showFirstMatchTip: boolean;
+  firstMatchTipOpacity: number;
   alertDefenderIndex: PlayerIndex | null;
   bulletTimeActive: boolean;
   bombCountdown: number | null;

@@ -12,6 +12,8 @@ interface Particle {
   maxLife: number;
   gravity: number;
   scale0: number;
+  expand: boolean;
+  baseOpacity: number;
   active: boolean;
 }
 
@@ -29,8 +31,11 @@ export interface IceZone {
 
 interface CraterDecal {
   mesh: THREE.Mesh;
+  x: number;
+  z: number;
   ttl: number;
   maxTtl: number;
+  emberAccum: number;
 }
 
 interface SkidDecal {
@@ -42,6 +47,22 @@ interface LaserTrail {
   mesh: THREE.Mesh;
   ttl: number;
   maxTtl: number;
+}
+
+interface SlashVfx {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  spinDir: number;
+  baseOpacity: number;
+}
+
+interface ShockwaveVfx {
+  outer: THREE.Mesh;
+  inner: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxScale: number;
 }
 
 export class SceneManager {
@@ -75,12 +96,18 @@ export class SceneManager {
   private particlePool: Particle[] = [];
   private particleGeo = new THREE.SphereGeometry(0.08, 6, 6);
 
-  // 地面持久贴花
+  // 程序化贴花缓存纹理（初始化生成一次）
+  private iceDecalTex!: THREE.CanvasTexture;
+  private craterDecalTex!: THREE.CanvasTexture;
+
+  // 地面持久贴花与瞬时打击特效
   public iceZones: IceZone[] = [];
   private iceIdSeq = 1;
   private craters: CraterDecal[] = [];
   private skids: SkidDecal[] = [];
   private laserTrails: LaserTrail[] = [];
+  private slashEffects: SlashVfx[] = [];
+  private shockwaves: ShockwaveVfx[] = [];
 
   // 瞄准辅助与预警圈
   private aimMarkers: [THREE.Group, THREE.Group];
@@ -113,10 +140,13 @@ export class SceneManager {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
+    this.iceDecalTex = this.createIceDecalTexture();
+    this.craterDecalTex = this.createCraterDecalTexture();
+
     this.setupLights();
     this.buildArena();
     this.buildCrowd();
-    this.initParticlePool(140);
+    this.initParticlePool(220);
 
     this.aimMarkers = [this.createAimMarker(0x00d4ff), this.createAimMarker(0xf55b00)];
     this.scene.add(this.aimMarkers[0], this.aimMarkers[1]);
@@ -152,6 +182,171 @@ export class SceneManager {
     this.scene.add(rimOrange);
   }
 
+  private createIceDecalTexture(): THREE.CanvasTexture {
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const maxR = size * 0.46;
+
+    ctx.clearRect(0, 0, size, size);
+
+    // 不规则结晶冰盘剪裁与底色渐变
+    ctx.save();
+    ctx.beginPath();
+    const lobes = 22;
+    for (let i = 0; i <= lobes; i++) {
+      const a = (i / lobes) * Math.PI * 2;
+      const jitter = 0.88 + Math.sin(a * 5 + 0.6) * 0.06 + Math.cos(a * 3) * 0.05;
+      const r = maxR * jitter;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+
+    const grad = ctx.createRadialGradient(cx - 28, cy - 32, 18, cx, cy, maxR);
+    grad.addColorStop(0, 'rgba(240, 249, 255, 0.94)');
+    grad.addColorStop(0.38, 'rgba(125, 211, 252, 0.84)');
+    grad.addColorStop(0.76, 'rgba(34, 211, 238, 0.72)');
+    grad.addColorStop(0.92, 'rgba(224, 242, 254, 0.88)');
+    grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // 亮白霜冻高光外缘
+    ctx.strokeStyle = 'rgba(240, 249, 255, 0.95)';
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    ctx.clip();
+
+    // 放射状冰裂纹与二级分叉
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 11; i++) {
+      const baseAngle = (i / 11) * Math.PI * 2 + 0.25;
+      ctx.lineWidth = 3.2 - (i % 3) * 0.7;
+      ctx.beginPath();
+      let rx = cx;
+      let ry = cy;
+      ctx.moveTo(rx, ry);
+      let angle = baseAngle;
+      for (let seg = 1; seg <= 4; seg++) {
+        angle += ((i % 2 === 0 ? 1 : -1) * 0.14 * (seg % 2 === 0 ? -1 : 1));
+        const len = maxR * (0.2 + (seg === 4 ? 0.24 : 0.2));
+        rx += Math.cos(angle) * len;
+        ry += Math.sin(angle) * len;
+        ctx.lineTo(rx, ry);
+
+        if (seg === 2) {
+          const bAngle = angle + (i % 2 === 0 ? 0.55 : -0.55);
+          ctx.moveTo(rx, ry);
+          ctx.lineTo(rx + Math.cos(bAngle) * maxR * 0.26, ry + Math.sin(bAngle) * maxR * 0.26);
+          ctx.moveTo(rx, ry);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // 内部浅青反光切面
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(cx - 56, cy - 58, 72, 26, -0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private createCraterDecalTexture(): THREE.CanvasTexture {
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const maxR = size * 0.47;
+
+    ctx.clearRect(0, 0, size, size);
+
+    // 焦黑烟熏渐变底盘
+    const soot = ctx.createRadialGradient(cx, cy, 24, cx, cy, maxR);
+    soot.addColorStop(0, 'rgba(15, 10, 8, 0.98)');
+    soot.addColorStop(0.42, 'rgba(28, 22, 20, 0.94)');
+    soot.addColorStop(0.75, 'rgba(41, 31, 26, 0.72)');
+    soot.addColorStop(1, 'rgba(28, 25, 23, 0)');
+    ctx.fillStyle = soot;
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 中心熔岩暗红发光层
+    const core = ctx.createRadialGradient(cx, cy, 4, cx, cy, maxR * 0.56);
+    core.addColorStop(0, 'rgba(251, 146, 60, 0.92)');
+    core.addColorStop(0.35, 'rgba(234, 88, 12, 0.55)');
+    core.addColorStop(0.78, 'rgba(124, 45, 18, 0.22)');
+    core.addColorStop(1, 'rgba(124, 45, 18, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR * 0.56, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 焦黑辐射撕裂裂纹 + 内部余烬亮缝
+    for (let i = 0; i < 14; i++) {
+      const baseA = (i / 14) * Math.PI * 2 + 0.15;
+      const pts: Array<[number, number]> = [[cx, cy]];
+      let px = cx;
+      let py = cy;
+      let a = baseA;
+      for (let s = 1; s <= 4; s++) {
+        a += ((i + s) % 2 === 0 ? 1 : -1) * 0.19;
+        const stepLen = maxR * (0.18 + (s === 4 ? 0.16 : 0.18));
+        px += Math.cos(a) * stepLen;
+        py += Math.sin(a) * stepLen;
+        pts.push([px, py]);
+      }
+
+      // 外层粗黑裂缝
+      ctx.strokeStyle = 'rgba(10, 8, 7, 0.95)';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+      ctx.stroke();
+
+      // 内层炙热橘红裂隙
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(249, 115, 22, 0.85)' : 'rgba(250, 204, 21, 0.72)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length - 1; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+      ctx.stroke();
+    }
+
+    // 散落余烬火星点
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2 + (i % 5) * 0.21;
+      const d = maxR * (0.16 + ((i * 37) % 68) / 100);
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(254, 240, 138, 0.92)' : 'rgba(245, 91, 0, 0.85)';
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 2.2 + (i % 3) * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   private createCourtTexture(): THREE.CanvasTexture {
     const cw = 1024;
     const ch = 1536;
@@ -160,11 +355,9 @@ export class SceneManager {
     canvas.height = ch;
     const ctx = canvas.getContext('2d')!;
 
-    // 馆内明亮青蓝底 + 赛场深宝蓝防滑垫
     ctx.fillStyle = '#0f3f5c';
     ctx.fillRect(0, 0, cw, ch);
 
-    // 微妙防滑颗粒纹理
     ctx.fillStyle = 'rgba(255,255,255,0.028)';
     for (let i = 0; i < 6500; i++) {
       const px = Math.random() * cw;
@@ -177,7 +370,6 @@ export class SceneManager {
     const innerW = cw - padX * 2;
     const innerH = ch - padY * 2;
 
-    // 球场主区域（爽朗电光蓝）
     const grad = ctx.createLinearGradient(0, padY, 0, padY + innerH);
     grad.addColorStop(0, '#1d6fa5');
     grad.addColorStop(0.5, '#2584c4');
@@ -185,21 +377,17 @@ export class SceneManager {
     ctx.fillStyle = grad;
     ctx.fillRect(padX, padY, innerW, innerH);
 
-    // 微妙磨损与高光区
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
     ctx.fillRect(padX, padY + innerH * 0.42, innerW, innerH * 0.16);
 
-    // 橙色潮流边框条
     ctx.strokeStyle = 'rgba(245,91,0,0.65)';
     ctx.lineWidth = 10;
     ctx.strokeRect(padX - 18, padY - 18, innerW + 36, innerH + 36);
 
-    // 清晰白色专业界线
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 10;
     ctx.strokeRect(padX, padY, innerW, innerH);
 
-    // 单打线与发球线
     const singlesInset = innerW * 0.1;
     ctx.lineWidth = 7;
     ctx.beginPath();
@@ -207,20 +395,16 @@ export class SceneManager {
     ctx.lineTo(padX + singlesInset, padY + innerH);
     ctx.moveTo(padX + innerW - singlesInset, padY);
     ctx.lineTo(padX + innerW - singlesInset, padY + innerH);
-    // 发球线
     ctx.moveTo(padX + singlesInset, padY + innerH * 0.24);
     ctx.lineTo(padX + innerW - singlesInset, padY + innerH * 0.24);
     ctx.moveTo(padX + singlesInset, padY + innerH * 0.76);
     ctx.lineTo(padX + innerW - singlesInset, padY + innerH * 0.76);
-    // 中线
     ctx.moveTo(cw * 0.5, padY + innerH * 0.24);
     ctx.lineTo(cw * 0.5, padY + innerH * 0.76);
-    // 中网基准线
-    ctx.moveTo(padX, cw * 0 + padY + innerH * 0.5);
+    ctx.moveTo(padX, padY + innerH * 0.5);
     ctx.lineTo(padX + innerW, padY + innerH * 0.5);
     ctx.stroke();
 
-    // 球场中心低对比度品牌圆标
     ctx.save();
     ctx.translate(cw * 0.5, ch * 0.2);
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
@@ -293,7 +477,6 @@ export class SceneManager {
   }
 
   private buildArena(): void {
-    // 1. 专业球场地面
     const courtTex = this.createCourtTexture();
     const floorGeo = new THREE.PlaneGeometry(18, 30);
     const floorMat = new THREE.MeshStandardMaterial({
@@ -307,7 +490,6 @@ export class SceneManager {
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // 外圈场馆平台
     const outerFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(60, 66),
       new THREE.MeshStandardMaterial({ color: 0x0f1f33, roughness: 0.72, metalness: 0.15 }),
@@ -317,7 +499,6 @@ export class SceneManager {
     outerFloor.receiveShadow = true;
     this.scene.add(outerFloor);
 
-    // 2. 弹性网格球网与网柱
     const netGeo = new THREE.PlaneGeometry(COURT_W + 1.0, NET_H, 24, 6);
     this.netBasePositions = new Float32Array(netGeo.attributes.position.array);
     const netMat = new THREE.MeshStandardMaterial({
@@ -332,7 +513,6 @@ export class SceneManager {
     this.netMesh.castShadow = true;
     this.scene.add(this.netMesh);
 
-    // 网顶亮白包边带
     const topBand = new THREE.Mesh(
       new THREE.BoxGeometry(COURT_W + 1.05, 0.09, 0.08),
       new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }),
@@ -340,7 +520,6 @@ export class SceneManager {
     topBand.position.set(0, NET_H + 0.06, 0);
     this.scene.add(topBand);
 
-    // 两侧赛博网柱
     const postGeo = new THREE.CylinderGeometry(0.11, 0.14, NET_H + 0.32, 16);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.7 });
     const postRingMat = new THREE.MeshStandardMaterial({ color: 0xf55b00, emissive: 0xf55b00, emissiveIntensity: 1.5 });
@@ -356,7 +535,6 @@ export class SceneManager {
       this.scene.add(ring);
     }
 
-    // 3. 环绕赛博围墙 + 广告灯箱 + 动态灯条
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x1e334f, roughness: 0.52, metalness: 0.32 });
     const cyanStrip = new THREE.MeshStandardMaterial({
       color: 0x22d3ee,
@@ -370,7 +548,6 @@ export class SceneManager {
     });
     this.neonStrips.push(cyanStrip, orangeStrip);
 
-    // 左右侧墙（机甲轨道激光折射墙）
     const adSideTex = this.createAdTexture('MOJHON · 墨将', '#0b192c', '#f55b00');
     const adSideMat = new THREE.MeshStandardMaterial({ map: adSideTex, roughness: 0.38, emissive: 0x0f172a, emissiveIntensity: 0.35 });
     for (const side of [-1, 1]) {
@@ -389,7 +566,6 @@ export class SceneManager {
       this.scene.add(strip);
     }
 
-    // 前后墙（狂狮大招贴墙撞击面）
     const adBackTex = this.createAdTexture('OVERCLOCK TENNIS', '#0d2238', '#00d4ff');
     const adBackMat = new THREE.MeshStandardMaterial({ map: adBackTex, roughness: 0.38 });
     for (const side of [-1, 1]) {
@@ -408,7 +584,6 @@ export class SceneManager {
       this.scene.add(strip);
     }
 
-    // 4. 顶部悬浮 LED 实时记分大屏
     this.ledCanvas = document.createElement('canvas');
     this.ledCanvas.width = 512;
     this.ledCanvas.height = 160;
@@ -431,7 +606,6 @@ export class SceneManager {
     ledScreen.position.set(0, 6.2, -14.55);
     this.scene.add(ledScreen);
 
-    // 场馆聚光灯柱
     const pillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 11.5, 12);
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.65 });
     const lampMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0xbae6fd, emissiveIntensity: 2.0 });
@@ -449,7 +623,6 @@ export class SceneManager {
   }
 
   private buildCrowd(): void {
-    // 阶梯看台
     const standMat = new THREE.MeshStandardMaterial({ color: 0x172b45, roughness: 0.8 });
     for (const side of [-1, 1]) {
       for (let tier = 0; tier < 3; tier++) {
@@ -459,7 +632,6 @@ export class SceneManager {
       }
     }
 
-    // 潮玩豆豆观众（InstancedMesh 高性能欢呼动画）
     const geo = new THREE.CapsuleGeometry(0.28, 0.4, 6, 10);
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.58, metalness: 0.02, envMapIntensity: 0.28 });
     this.crowdMesh = new THREE.InstancedMesh(geo, mat, this.crowdCount);
@@ -514,7 +686,6 @@ export class SceneManager {
   }
 
   private buildIndicators(): void {
-    // 狂狮大招 0.6s 收缩红色爆炸准星
     this.meteorWarnMesh = new THREE.Mesh(
       new THREE.CircleGeometry(2.1, 32),
       new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
@@ -533,7 +704,6 @@ export class SceneManager {
     this.meteorWarnRing.visible = false;
     this.scene.add(this.meteorWarnRing);
 
-    // 格挡高球金色扣杀圈
     this.goldenSmashMesh = new THREE.Mesh(
       new THREE.RingGeometry(0.95, 1.35, 32),
       new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
@@ -557,6 +727,8 @@ export class SceneManager {
         maxLife: 1,
         gravity: -9.8,
         scale0: 1,
+        expand: false,
+        baseOpacity: 1,
         active: false,
       });
     }
@@ -569,7 +741,7 @@ export class SceneManager {
         samples: 0,
       });
       this.composer = new EffectComposer(this.renderer, rt);
-      // 半分辨率 Bloom 降采样，双相机分屏仅运行 1 次
+      // 半分辨率 Bloom 降采样，双相机分屏仅运行 1 次（高阈值 1.15 / 强度 0.24 防球场雾化）
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(this.width * 0.5)), Math.max(1, Math.floor(this.height * 0.5))),
         0.24,
@@ -644,7 +816,6 @@ export class SceneManager {
     }
 
     if (this.useComposer && this.composer) {
-      // 跳过内置 RenderPass，直接对已合并的 readBuffer 执行 1 次半分辨率 Bloom + OutputPass
       if (this.bloomPass) {
         const readBuf = this.composer.readBuffer;
         const writeBuf = this.composer.writeBuffer;
@@ -751,6 +922,8 @@ export class SceneManager {
       p.maxLife = 0.25 + Math.random() * 0.45;
       p.gravity = gravity;
       p.scale0 = scale * (0.7 + Math.random() * 0.7);
+      p.expand = false;
+      p.baseOpacity = 1;
       p.mesh.position.copy(pos);
       const angle = Math.random() * Math.PI * 2;
       const elev = Math.random() * 0.9;
@@ -766,6 +939,117 @@ export class SceneManager {
     }
   }
 
+  // 持续过热黑烟 / 陨石余烬上升膨胀粒子
+  public spawnSmoke(pos: THREE.Vector3, count = 2, colorHex = 0x18181b, scale = 1.45): void {
+    let spawned = 0;
+    for (const p of this.particlePool) {
+      if (p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.45 + Math.random() * 0.35;
+      p.gravity = 1.4; // 轻微上升浮力
+      p.scale0 = scale * (0.8 + Math.random() * 0.45);
+      p.expand = true;
+      p.baseOpacity = 0.78;
+      p.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.24,
+        pos.y + (Math.random() - 0.5) * 0.14,
+        pos.z + (Math.random() - 0.5) * 0.24,
+      );
+      p.vel.set((Math.random() - 0.5) * 0.9, 1.3 + Math.random() * 1.1, (Math.random() - 0.5) * 0.9);
+      const mat = p.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(colorHex);
+      mat.opacity = p.baseOpacity;
+      p.mesh.scale.setScalar(p.scale0);
+      p.mesh.visible = true;
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  // 挥拍瞬间拍面轨迹半透明弧光斩痕
+  public spawnSwingSlash(
+    pos: THREE.Vector3,
+    facingSign: 1 | -1,
+    side: 'left' | 'right' | 'dual',
+    colorHex: number,
+    scale = 1.0,
+  ): void {
+    const arcLen = side === 'dual' ? Math.PI * 1.1 : Math.PI * 0.88;
+    const geo = new THREE.RingGeometry(0.62 * scale, 1.42 * scale, 22, 1, -arcLen * 0.5, arcLen);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos.x, Math.max(0.85, pos.y), pos.z + (facingSign === 1 ? -0.35 : 0.35));
+    // 让弧光横劈过拍面，并略带挥拍倾角
+    mesh.rotation.x = -Math.PI * 0.5 + (side === 'dual' ? 0.45 : side === 'left' ? -0.28 : 0.28);
+    mesh.rotation.z = (facingSign === 1 ? Math.PI * 0.5 : -Math.PI * 0.5) + (side === 'left' ? 0.55 : -0.55);
+    this.scene.add(mesh);
+
+    this.slashEffects.push({
+      mesh,
+      life: 0,
+      maxLife: 0.18,
+      spinDir: side === 'left' ? -1 : 1,
+      baseOpacity: 0.82,
+    });
+  }
+
+  // 双层扩散冲击波环（重扣 / 拼刀格挡 / 砸中本体 / 陨石落地）
+  public spawnShockwave(
+    pos: THREE.Vector3,
+    colorHex: number,
+    maxScale = 2.6,
+    horizontal = false,
+  ): void {
+    const outerGeo = new THREE.RingGeometry(0.42, 0.62, 32);
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const outer = new THREE.Mesh(outerGeo, outerMat);
+    outer.position.copy(pos);
+    if (horizontal) {
+      outer.rotation.x = -Math.PI / 2;
+      outer.position.y = Math.max(0.08, pos.y);
+    }
+
+    const innerGeo = new THREE.RingGeometry(0.18, 0.34, 28);
+    const innerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const inner = new THREE.Mesh(innerGeo, innerMat);
+    inner.position.copy(outer.position);
+    if (horizontal) {
+      inner.rotation.x = -Math.PI / 2;
+      inner.position.y += 0.01;
+    }
+
+    this.scene.add(outer, inner);
+    this.shockwaves.push({
+      outer,
+      inner,
+      life: 0,
+      maxLife: 0.28,
+      maxScale,
+    });
+  }
+
   public addIceZone(x: number, z: number, radius: number, ownerIndex: 0 | 1, ttl: number, isGiant: boolean): void {
     // 常规冰面最多同时存在 2 块
     if (!isGiant) {
@@ -774,22 +1058,26 @@ export class SceneManager {
         const oldest = normals[0];
         this.scene.remove(oldest.mesh);
         oldest.mesh.geometry.dispose();
+        (oldest.mesh.material as THREE.Material).dispose();
         this.iceZones = this.iceZones.filter((iz) => iz.id !== oldest.id);
       }
     }
-    const geo = new THREE.CircleGeometry(radius, 32);
+    const geo = new THREE.PlaneGeometry(radius * 2.15, radius * 2.15);
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xbae6fd,
+      map: this.iceDecalTex,
+      color: 0xe0f2fe,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.45,
+      emissiveIntensity: 0.36,
       roughness: 0.08,
-      metalness: 0.25,
+      metalness: 0.28,
       transparent: true,
-      opacity: isGiant ? 0.74 : 0.65,
+      opacity: isGiant ? 0.88 : 0.82,
+      depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(x, 0.035, z);
+    mesh.rotation.z = Math.random() * Math.PI * 2;
+    mesh.position.set(x, 0.036, z);
     this.scene.add(mesh);
 
     this.iceZones.push({
@@ -806,20 +1094,22 @@ export class SceneManager {
   }
 
   public addCrater(x: number, z: number, ttl = 5.0): void {
-    const geo = new THREE.CircleGeometry(1.9, 24);
+    const geo = new THREE.PlaneGeometry(4.2, 4.2);
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x1c1917,
-      emissive: 0x7c2d12,
-      emissiveIntensity: 0.7,
-      roughness: 0.95,
+      map: this.craterDecalTex,
+      emissive: 0x9a3412,
+      emissiveIntensity: 0.55,
+      roughness: 0.92,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.95,
+      depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(x, 0.038, z);
+    mesh.rotation.z = Math.random() * Math.PI * 2;
+    mesh.position.set(x, 0.039, z);
     this.scene.add(mesh);
-    this.craters.push({ mesh, ttl, maxTtl: ttl });
+    this.craters.push({ mesh, x, z, ttl, maxTtl: ttl, emberAccum: 0 });
   }
 
   public addSkidMarks(x: number, zStart: number, zEnd: number): void {
@@ -860,23 +1150,41 @@ export class SceneManager {
     for (const iz of this.iceZones) {
       this.scene.remove(iz.mesh);
       iz.mesh.geometry.dispose();
+      (iz.mesh.material as THREE.Material).dispose();
     }
     this.iceZones = [];
     for (const c of this.craters) {
       this.scene.remove(c.mesh);
       c.mesh.geometry.dispose();
+      (c.mesh.material as THREE.Material).dispose();
     }
     this.craters = [];
     for (const s of this.skids) {
       this.scene.remove(s.mesh);
       s.mesh.geometry.dispose();
+      (s.mesh.material as THREE.Material).dispose();
     }
     this.skids = [];
     for (const l of this.laserTrails) {
       this.scene.remove(l.mesh);
       l.mesh.geometry.dispose();
+      (l.mesh.material as THREE.Material).dispose();
     }
     this.laserTrails = [];
+    for (const sl of this.slashEffects) {
+      this.scene.remove(sl.mesh);
+      sl.mesh.geometry.dispose();
+      (sl.mesh.material as THREE.Material).dispose();
+    }
+    this.slashEffects = [];
+    for (const sw of this.shockwaves) {
+      this.scene.remove(sw.outer, sw.inner);
+      sw.outer.geometry.dispose();
+      (sw.outer.material as THREE.Material).dispose();
+      sw.inner.geometry.dispose();
+      (sw.inner.material as THREE.Material).dispose();
+    }
+    this.shockwaves = [];
     this.meteorWarnMesh.visible = false;
     this.meteorWarnRing.visible = false;
     this.goldenSmashMesh.visible = false;
@@ -942,32 +1250,90 @@ export class SceneManager {
       }
       p.vel.y += p.gravity * dt;
       p.mesh.position.addScaledVector(p.vel, dt);
-      const t = 1 - p.life / p.maxLife;
-      p.mesh.scale.setScalar(Math.max(0.05, p.scale0 * t));
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = t;
+      const progress = p.life / p.maxLife;
+      const t = 1 - progress;
+      const scale = p.expand ? p.scale0 * (0.8 + progress * 1.35) : Math.max(0.05, p.scale0 * t);
+      p.mesh.scale.setScalar(scale);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = t * p.baseOpacity;
     }
 
-    // 更新冰面 / 陨石坑 / 刹车痕 / 激光残影
+    // 更新挥拍弧光斩痕
+    for (let i = this.slashEffects.length - 1; i >= 0; i--) {
+      const sl = this.slashEffects[i];
+      sl.life += dt;
+      if (sl.life >= sl.maxLife) {
+        this.scene.remove(sl.mesh);
+        sl.mesh.geometry.dispose();
+        (sl.mesh.material as THREE.Material).dispose();
+        this.slashEffects.splice(i, 1);
+      } else {
+        const prog = sl.life / sl.maxLife;
+        sl.mesh.rotation.z += sl.spinDir * dt * 11.5;
+        sl.mesh.scale.setScalar(0.88 + prog * 0.42);
+        (sl.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * sl.baseOpacity;
+      }
+    }
+
+    // 更新双层冲击波环
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life += dt;
+      if (sw.life >= sw.maxLife) {
+        this.scene.remove(sw.outer, sw.inner);
+        sw.outer.geometry.dispose();
+        (sw.outer.material as THREE.Material).dispose();
+        sw.inner.geometry.dispose();
+        (sw.inner.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+      } else {
+        const prog = sw.life / sw.maxLife;
+        const ease = 1 - Math.pow(1 - prog, 3);
+        const sOuter = 0.5 + ease * sw.maxScale;
+        const sInner = 0.45 + ease * sw.maxScale * 0.72;
+        sw.outer.scale.setScalar(sOuter);
+        sw.inner.scale.setScalar(sInner);
+        (sw.outer.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.9;
+        (sw.inner.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.95;
+      }
+    }
+
+    // 更新冰面 / 陨石坑（带余烬火星）/ 刹车痕 / 激光残影
     for (let i = this.iceZones.length - 1; i >= 0; i--) {
       const iz = this.iceZones[i];
       iz.ttl -= dt;
       if (iz.ttl <= 0) {
         this.scene.remove(iz.mesh);
         iz.mesh.geometry.dispose();
+        (iz.mesh.material as THREE.Material).dispose();
         this.iceZones.splice(i, 1);
       } else if (iz.ttl < 0.8) {
-        (iz.mesh.material as THREE.MeshStandardMaterial).opacity = (iz.ttl / 0.8) * 0.65;
+        (iz.mesh.material as THREE.MeshStandardMaterial).opacity = (iz.ttl / 0.8) * (iz.isGiant ? 0.88 : 0.82);
       }
     }
     for (let i = this.craters.length - 1; i >= 0; i--) {
       const c = this.craters[i];
       c.ttl -= dt;
+      c.emberAccum += dt;
+      if (c.emberAccum >= 0.16 && c.ttl > 0.6) {
+        c.emberAccum = 0;
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.random() * 1.45;
+        this.spawnBurst(
+          new THREE.Vector3(c.x + Math.cos(ang) * dist, 0.08, c.z + Math.sin(ang) * dist),
+          Math.random() > 0.45 ? 0xf55b00 : 0xfacc15,
+          1,
+          1.4,
+          0.65,
+          2.2,
+        );
+      }
       if (c.ttl <= 0) {
         this.scene.remove(c.mesh);
         c.mesh.geometry.dispose();
+        (c.mesh.material as THREE.Material).dispose();
         this.craters.splice(i, 1);
       } else if (c.ttl < 1.0) {
-        (c.mesh.material as THREE.MeshStandardMaterial).opacity = (c.ttl / 1.0) * 0.9;
+        (c.mesh.material as THREE.MeshStandardMaterial).opacity = (c.ttl / 1.0) * 0.95;
       }
     }
     for (let i = this.skids.length - 1; i >= 0; i--) {
@@ -976,6 +1342,7 @@ export class SceneManager {
       if (s.ttl <= 0) {
         this.scene.remove(s.mesh);
         s.mesh.geometry.dispose();
+        (s.mesh.material as THREE.Material).dispose();
         this.skids.splice(i, 1);
       } else if (s.ttl < 1.0) {
         (s.mesh.material as THREE.MeshBasicMaterial).opacity = (s.ttl / 1.0) * 0.7;
@@ -987,6 +1354,7 @@ export class SceneManager {
       if (l.ttl <= 0) {
         this.scene.remove(l.mesh);
         l.mesh.geometry.dispose();
+        (l.mesh.material as THREE.Material).dispose();
         this.laserTrails.splice(i, 1);
       } else {
         const ratio = l.ttl / l.maxTtl;
