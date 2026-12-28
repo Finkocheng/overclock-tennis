@@ -31,6 +31,33 @@ const RACKET_REST_OFFSETS: Record<CharacterId, [number, number, number]> = {
   mecha: [0.38, 0.56, 0.14],
 };
 
+// 骨骼挂拍（Socket_Racket_R）逐角色精细缩放与握点偏移
+const GLB_SOCKET_RACKET_TUNE: Record<
+  CharacterId,
+  { scale: number; offset: [number, number, number]; rot: [number, number, number] }
+> = {
+  // 正 rotation.z 向外侧(-X)展开避开脸/耳罩/长发；负 x 偏移确保背面视角球拍完整露出
+  mecha: { scale: 0.72, offset: [-0.11, 0.04, 0.05], rot: [0.35, -0.15, 0.48] },
+  lion: { scale: 0.68, offset: [-0.10, 0.02, 0.02], rot: [0.42, -0.22, 0.56] },
+  penguin: { scale: 0.72, offset: [0.03, 0.025, 0.02], rot: [0.34, 0.08, -0.22] },
+};
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  g.addColorStop(0, 'rgba(3, 8, 18, 0.68)');
+  g.addColorStop(0.55, 'rgba(3, 8, 18, 0.34)');
+  g.addColorStop(1, 'rgba(3, 8, 18, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 interface FlashMatEntry {
   mat: THREE.MeshStandardMaterial;
   baseEmissive: THREE.Color;
@@ -578,6 +605,21 @@ export class CharacterRig {
     this.playerIndex = playerIndex;
     this.root.add(this.modelContainer);
 
+    // 脚底深色柔和接地阴影（Contact AO，防角色在准备页与场地上发飘）
+    const blobShadow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.68, 28),
+      new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(),
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      }),
+    );
+    blobShadow.rotation.x = -Math.PI / 2;
+    blobShadow.position.y = 0.018;
+    blobShadow.renderOrder = 2;
+    this.root.add(blobShadow);
+
     // 脚下线性扳机实时力度环
     this.chargeArcMesh = new THREE.Mesh(
       new THREE.RingGeometry(0.68, 0.92, 32),
@@ -806,6 +848,10 @@ export class CharacterRig {
       if (mesh.isMesh && mesh.material) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+          // 防止骨骼动画移动顶点超出初始包围盒后被视锥剔除
+          mesh.frustumCulled = false;
+        }
         if (Array.isArray(mesh.material)) {
           mesh.material = mesh.material.map((m) => m.clone());
         } else {
@@ -837,11 +883,17 @@ export class CharacterRig {
       });
     }
     if (socketR) {
-      // 补偿父级模型缩放，确保挂载到右手骨骼的球拍大小协调
+      // 补偿父级模型缩放并套用逐角色精细挂拍参数
+      const tune = GLB_SOCKET_RACKET_TUNE[charId];
       const invParentScale = scale > 0.01 ? 1 / scale : 1;
-      this.glbInvModelScale = invParentScale;
-      racket.scale.setScalar(this.racketScaleCur * invParentScale);
-      racket.rotation.set(0.35, 0, -0.15);
+      this.glbInvModelScale = invParentScale * tune.scale;
+      racket.scale.setScalar(this.racketScaleCur * this.glbInvModelScale);
+      racket.position.set(
+        tune.offset[0] * invParentScale,
+        tune.offset[1] * invParentScale,
+        tune.offset[2] * invParentScale,
+      );
+      racket.rotation.set(tune.rot[0], tune.rot[1], tune.rot[2]);
       socketR.add(racket);
       this.glbRacketAttachedToSocket = true;
     } else {
@@ -882,7 +934,11 @@ export class CharacterRig {
       (Object.keys(ANIM_ALIAS_MAP) as AnimStateKey[]).forEach((stateKey) => {
         const clip = findClip(ANIM_ALIAS_MAP[stateKey]);
         if (clip && this.glbMixer) {
-          this.glbActions.set(stateKey, this.glbMixer.clipAction(clip));
+          const action = this.glbMixer.clipAction(clip);
+          const isLoop = stateKey === 'Idle' || stateKey === 'Run' || stateKey === 'Win' || stateKey === 'UltCharge';
+          action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
+          action.clampWhenFinished = !isLoop;
+          this.glbActions.set(stateKey, action);
         }
       });
       // 若无 Idle 兜底取首条剪辑，保证带骨模型默认活起来
