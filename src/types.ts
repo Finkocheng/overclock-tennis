@@ -1,4 +1,47 @@
-export type ScreenMode = 'home' | 'ready' | 'playing' | 'chip_select' | 'match_over';
+export type ScreenMode = 'onboarding' | 'home' | 'ready' | 'playing' | 'chip_select' | 'match_over';
+
+export type TutorialStepId =
+  | 'move'
+  | 'aim'
+  | 'slice_hit'
+  | 'power_smash'
+  | 'block'
+  | 'ultimate'
+  | 'free_practice';
+
+export interface TutorialHUDState {
+  active: boolean;
+  freePractice: boolean;
+  maskOpen: boolean;
+  step: TutorialStepId;
+  stepIndex: number; // 1 ~ 7
+  totalSteps: number; // 6 (montage) + free_practice
+  title: string;
+  padHint: string;
+  kbHint: string;
+  detail: string;
+  spotX: number; // 0 ~ 100 (%)
+  spotY: number; // 0 ~ 100 (%)
+  spotRadius: number; // px
+  highlightHud: boolean;
+  showDepthMeter: boolean;
+  targetMinDepth: number; // 0 ~ 1
+  targetMaxDepth: number; // 0 ~ 1
+  liveDepth: number; // 0 ~ 1
+  cardAlign: 'left' | 'right' | 'center';
+}
+
+export interface EnergyPopItem {
+  id: number;
+  playerIdx: PlayerIndex;
+  amount: number;
+  label: string;
+  xPct: number;
+  yPct: number;
+  remaining: number;
+  duration: number;
+  color: string;
+}
 export type PlayMode = '1p' | '2p';
 export type Ruleset = 'classic' | 'chaos';
 export type ControlMode = 'stick' | 'motion';
@@ -11,6 +54,7 @@ export type PlayerIndex = 0 | 1;
 export type AnimStateKey =
   | 'Idle'
   | 'Run'
+  | 'ServeToss'
   | 'Charge_L'
   | 'Charge_R'
   | 'Swing_L'
@@ -56,33 +100,33 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
   penguin: {
     id: 'penguin',
     name: '极寒企鹅',
-    roleTag: '控场打滑 · 半程控力',
+    roleTag: '控场打滑 · LT 切削',
     primaryColor: 0x1d4e89,
     secondaryColor: 0xf4f9ff,
     accentColor: 0x22d3ee,
     accentHex: '#22d3ee',
     passiveName: '冰霜切削',
-    passiveShort: '任意扳机 30%~65% 轻中击球，落点生成反光冰面让对手惯性打滑',
+    passiveShort: '按 LT 左扳机打出青蓝高弧切削球，落点生成反光冰面让对手惯性打滑',
     ultName: '绝对零度·冰川爆裂',
     ultShort: '巨型冰棱球：落地冻半场 6s / 砸中冻进大冰块 / 格挡碎裂留小冰面',
     sweetMultiplier: 1.0,
-    passiveDepthRange: [0.3, 0.65],
+    passiveDepthRange: null,
     moveSpeed: 7.4,
   },
   lion: {
     id: 'lion',
     name: '烈焰墨墨姬',
-    roleTag: '暴力击飞 · 踩底爆发',
+    roleTag: '暴力击飞 · RT 踩底',
     primaryColor: 0xd97706,
     secondaryColor: 0xfef3c7,
     accentColor: 0xf55b00,
     accentHex: '#f55b00',
     passiveName: '炽热爆抽',
-    passiveShort: '任意扳机 ≥85% 踩底击球，球速 +15% 并震退单手接球对手',
+    passiveShort: '按 RT 右扳机踩底（≥80%）打出低平重炮，球速 +15% 并震退单手接球对手',
     ultName: '陨石天降·破墙重炮',
     ultShort: '0.6s 红色爆炸预警砸地：炸出陨石坑 / 砸中拍上后墙贴“大”字滑落',
     sweetMultiplier: 1.0,
-    passiveDepthRange: [0.85, 1.0],
+    passiveDepthRange: [0.8, 1.0],
     moveSpeed: 7.2,
   },
   mecha: {
@@ -94,7 +138,7 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
     accentColor: 0x00d4ff,
     accentHex: '#00d4ff',
     passiveName: '磁力引力场',
-    passiveShort: '常驻被动：磁吸接球判定半径扩大 30%，球入光环自动电弧吸附',
+    passiveShort: '常驻被动：磁吸接球判定半径扩大 30%，LT 切削与 RT 暴扣均更稳',
     ultName: '轨道激光·折线脉冲炮',
     ultShort: '3 倍球宽激光直线穿透，撞侧墙触发 1 次镜面折射；格挡返还 20% 能量',
     sweetMultiplier: 1.3,
@@ -216,6 +260,7 @@ export interface PlayerInputSnapshot {
   buttonBPressed: boolean;
   buttonLBPressed: boolean;
   buttonRBPressed: boolean;
+  buttonStartPressed: boolean;
   dpadLeft: boolean;
   dpadRight: boolean;
   dpadUp: boolean;
@@ -264,9 +309,20 @@ export interface PlayerRuntimeHUD {
   isAi: boolean;
 }
 
+export interface CalloutState {
+  id: number;
+  text: string;
+  subText: string;
+  color: string;
+  accentBg: string;
+  remaining: number;
+  duration: number;
+}
+
 export interface GameHUDState {
   screen: ScreenMode;
-  homeCursor: 0 | 1;
+  onboardingCursor: 0 | 1;
+  homeCursor: 0 | 1 | 2;
   playMode: PlayMode;
   ruleset: Ruleset;
   targetScore: number;
@@ -276,10 +332,16 @@ export interface GameHUDState {
   serverIndex: PlayerIndex;
   winnerIndex: PlayerIndex | null;
   paused: boolean;
+  pauseCursor: number;
   muted: boolean;
   fps: number;
   bannerText: string;
   bannerColor: string;
+  callout: CalloutState | null;
+  showFirstMatchTip: boolean;
+  firstMatchTipOpacity: number;
+  tutorial: TutorialHUDState | null;
+  energyPops: EnergyPopItem[];
   alertDefenderIndex: PlayerIndex | null;
   bulletTimeActive: boolean;
   bombCountdown: number | null;

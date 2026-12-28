@@ -25,6 +25,36 @@ export interface BallShotParams {
   fromServe?: boolean;
 }
 
+interface TrailStyle {
+  headColor: number;
+  tailColor: number;
+  width: number;
+  opacity: number;
+  zigzag: number;
+}
+
+const TRAIL_POINTS = 22;
+
+let cachedShadowTex: THREE.CanvasTexture | null = null;
+
+function getBallShadowTexture(): THREE.CanvasTexture {
+  if (cachedShadowTex) return cachedShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  g.addColorStop(0, 'rgba(3, 8, 18, 0.92)');
+  g.addColorStop(0.45, 'rgba(3, 8, 18, 0.56)');
+  g.addColorStop(0.78, 'rgba(3, 8, 18, 0.16)');
+  g.addColorStop(1, 'rgba(3, 8, 18, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  cachedShadowTex = new THREE.CanvasTexture(c);
+  cachedShadowTex.colorSpace = THREE.SRGBColorSpace;
+  return cachedShadowTex;
+}
+
 export class TennisBall {
   public readonly id: number;
   public readonly mesh: THREE.Group;
@@ -32,6 +62,19 @@ export class TennisBall {
   private glowMesh: THREE.Mesh;
   private bombMesh: THREE.Mesh;
   private fuseMesh: THREE.Mesh;
+
+  // 球体正下方动态地面投影圆影
+  private shadowMesh: THREE.Mesh;
+  private shadowMat: THREE.MeshBasicMaterial;
+
+  // 连贯 3D 丝带拖尾（水平 + 垂直双正交丝带，全视角清晰）
+  private trailMesh: THREE.Mesh;
+  private trailGeo: THREE.BufferGeometry;
+  private trailMat: THREE.MeshBasicMaterial;
+  private trailPositions: Float32Array;
+  private trailColors: Float32Array;
+  private trailHistory: THREE.Vector3[] = [];
+  private trailPhase = 0;
 
   public active = true;
   public position = new THREE.Vector3(0, 1.4, 8);
@@ -120,11 +163,233 @@ export class TennisBall {
     this.fuseMesh.visible = false;
     this.mesh.add(this.fuseMesh);
 
-    scene.add(this.mesh);
+    // 动态地面投影圆影（随球高度缩放和变淡，贴地变实）
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: getBallShadowTexture(),
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    this.shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 1.18), this.shadowMat);
+    this.shadowMesh.rotation.x = -Math.PI / 2;
+    this.shadowMesh.position.set(0, 0.028, 8);
+    this.shadowMesh.renderOrder = 3;
+
+    // 连续 3D 丝带拖尾（两条正交带：水平带 + 竖直带）
+    const vertsPerRibbon = TRAIL_POINTS * 2;
+    const totalVerts = vertsPerRibbon * 2;
+    this.trailPositions = new Float32Array(totalVerts * 3);
+    this.trailColors = new Float32Array(totalVerts * 3);
+    const indices: number[] = [];
+    for (let r = 0; r < 2; r++) {
+      const base = r * vertsPerRibbon;
+      for (let i = 0; i < TRAIL_POINTS - 1; i++) {
+        const a = base + i * 2;
+        const b = a + 1;
+        const c = a + 2;
+        const d = a + 3;
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+    this.trailGeo = new THREE.BufferGeometry();
+    this.trailGeo.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3));
+    this.trailGeo.setAttribute('color', new THREE.BufferAttribute(this.trailColors, 3));
+    this.trailGeo.setIndex(indices);
+
+    this.trailMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.trailMesh = new THREE.Mesh(this.trailGeo, this.trailMat);
+    this.trailMesh.frustumCulled = false;
+    this.trailMesh.visible = false;
+    this.trailMesh.renderOrder = 2;
+
+    scene.add(this.mesh, this.shadowMesh, this.trailMesh);
   }
 
   public dispose(scene: THREE.Scene): void {
-    scene.remove(this.mesh);
+    scene.remove(this.mesh, this.shadowMesh, this.trailMesh);
+    this.shadowMesh.geometry.dispose();
+    this.shadowMat.dispose();
+    this.trailGeo.dispose();
+    this.trailMat.dispose();
+  }
+
+  public clearTrail(): void {
+    this.trailHistory.length = 0;
+    this.trailMesh.visible = false;
+  }
+
+  public setIdlePosition(x: number, y: number, z: number): void {
+    this.position.set(x, y, z);
+    this.prevPos.copy(this.position);
+    this.mesh.position.copy(this.position);
+    this.clearTrail();
+    this.syncShadow();
+  }
+
+  public syncShadow(): void {
+    if (!this.active) {
+      this.shadowMesh.visible = false;
+      return;
+    }
+    this.shadowMesh.visible = true;
+    const h = Math.max(0, this.position.y - 0.24);
+    const sizeFactor = this.isBomb
+      ? 1.48
+      : this.special === 'meteor_ult' || this.special === 'ice_ult' || this.special === 'laser_ult'
+        ? 1.58
+        : this.special === 'golden_smash'
+          ? 1.24
+          : 1.0;
+    // 贴地瞬间最扎实且与球体同宽，高空逐渐缩小变淡，方便 3D 俯视角精准判落点
+    const scale = sizeFactor * Math.max(0.36, 1.08 - h * 0.095);
+    const opacity = Math.max(0.24, 0.88 * Math.exp(-h * 0.22));
+    this.shadowMesh.position.set(this.position.x, 0.028, this.position.z);
+    this.shadowMesh.scale.set(scale, scale, 1);
+    this.shadowMat.opacity = opacity;
+  }
+
+  private getTrailStyle(): TrailStyle {
+    if (this.isBomb) {
+      return { headColor: 0xfef08a, tailColor: 0xef4444, width: 0.25, opacity: 0.85, zigzag: 0 };
+    }
+    if (this.special === 'laser_ult') {
+      return { headColor: 0xffffff, tailColor: 0x00d4ff, width: 0.34, opacity: 0.92, zigzag: 0 };
+    }
+    if (this.special === 'ice_ult') {
+      return { headColor: 0xf0f9ff, tailColor: 0x38bdf8, width: 0.3, opacity: 0.84, zigzag: 0 };
+    }
+    if (this.special === 'ice_slice') {
+      return { headColor: 0xe0f2fe, tailColor: 0x22d3ee, width: 0.19, opacity: 0.76, zigzag: 0 };
+    }
+    if (this.special === 'meteor_ult') {
+      return { headColor: 0xfef08a, tailColor: 0xea580c, width: 0.34, opacity: 0.9, zigzag: 0 };
+    }
+    if (this.special === 'golden_smash') {
+      return { headColor: 0xffffff, tailColor: 0xfacc15, width: 0.26, opacity: 0.88, zigzag: 0 };
+    }
+    if (this.special === 'flame_power') {
+      return { headColor: 0xfef08a, tailColor: 0xf55b00, width: 0.22, opacity: 0.82, zigzag: 0 };
+    }
+    if (this.tier >= 3) {
+      // 太阳陨石：赤金宽带
+      return { headColor: 0xfef08a, tailColor: 0xef4444, width: 0.28, opacity: 0.88, zigzag: 0 };
+    }
+    if (this.tier === 2) {
+      // 闪电：青色折线丝带
+      return { headColor: 0xe0f2fe, tailColor: 0x00d4ff, width: 0.18, opacity: 0.86, zigzag: 0.22 };
+    }
+    if (this.tier === 1) {
+      // 火焰：橙红丝带
+      return { headColor: 0xfde68a, tailColor: 0xf55b00, width: 0.2, opacity: 0.8, zigzag: 0 };
+    }
+    // 普通球：干净淡白丝带
+    return { headColor: 0xf8fafc, tailColor: 0x94a3b8, width: 0.12, opacity: 0.48, zigzag: 0 };
+  }
+
+  private updateTrail(dt: number): void {
+    if (!this.active) {
+      this.trailMesh.visible = false;
+      return;
+    }
+    this.trailPhase += dt * 36;
+
+    // 仅在球实际移动时推进轨迹点
+    const lastPt = this.trailHistory[0];
+    if (!lastPt || lastPt.distanceToSquared(this.position) > 0.0025) {
+      this.trailHistory.unshift(this.position.clone());
+      if (this.trailHistory.length > TRAIL_POINTS) {
+        this.trailHistory.length = TRAIL_POINTS;
+      }
+    }
+
+    const count = this.trailHistory.length;
+    if (count < 2) {
+      this.trailMesh.visible = false;
+      return;
+    }
+
+    this.trailMesh.visible = true;
+    const style = this.getTrailStyle();
+    this.trailMat.opacity = style.opacity;
+
+    const headCol = new THREE.Color(style.headColor);
+    const tailCol = new THREE.Color(style.tailColor);
+    const tmpCol = new THREE.Color();
+    const dir = new THREE.Vector3();
+    const side = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const ortho = new THREE.Vector3();
+    const pt = new THREE.Vector3();
+
+    const vertsPerRibbon = TRAIL_POINTS * 2;
+
+    for (let i = 0; i < TRAIL_POINTS; i++) {
+      const srcIdx = Math.min(i, count - 1);
+      pt.copy(this.trailHistory[srcIdx]);
+
+      const nextIdx = Math.min(srcIdx + 1, count - 1);
+      const prevIdx = Math.max(srcIdx - 1, 0);
+      dir.subVectors(this.trailHistory[prevIdx], this.trailHistory[nextIdx]);
+      if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+      dir.normalize();
+
+      side.crossVectors(dir, up);
+      if (side.lengthSq() < 1e-4) side.set(1, 0, 0);
+      side.normalize();
+      ortho.crossVectors(side, dir).normalize();
+
+      const t = i / (TRAIL_POINTS - 1); // 0=球头, 1=尾端
+      const fade = Math.max(0, 1 - t);
+      const halfW = style.width * (0.15 + fade * 0.85) * (srcIdx === count - 1 && count < TRAIL_POINTS ? 0 : 1);
+
+      // 闪电档位叠加锐利折线偏移
+      if (style.zigzag > 0 && i > 0 && i < count - 1) {
+        const zigSign = ((i + Math.floor(this.trailPhase)) % 2 === 0 ? 1 : -1) * fade;
+        pt.addScaledVector(side, zigSign * style.zigzag);
+        pt.addScaledVector(ortho, ((i % 3) - 1) * style.zigzag * 0.45 * fade);
+      }
+
+      tmpCol.copy(headCol).lerp(tailCol, t).multiplyScalar(fade);
+
+      // 丝带 0：水平展宽（俯视角最清晰）
+      const v0 = i * 2;
+      const v1 = v0 + 1;
+      this.trailPositions[v0 * 3] = pt.x + side.x * halfW;
+      this.trailPositions[v0 * 3 + 1] = pt.y + side.y * halfW;
+      this.trailPositions[v0 * 3 + 2] = pt.z + side.z * halfW;
+
+      this.trailPositions[v1 * 3] = pt.x - side.x * halfW;
+      this.trailPositions[v1 * 3 + 1] = pt.y - side.y * halfW;
+      this.trailPositions[v1 * 3 + 2] = pt.z - side.z * halfW;
+
+      // 丝带 1：竖直正交展宽（平视与抛物线顶弧更饱满）
+      const v2 = vertsPerRibbon + i * 2;
+      const v3 = v2 + 1;
+      const halfH = halfW * 0.82;
+      this.trailPositions[v2 * 3] = pt.x + ortho.x * halfH;
+      this.trailPositions[v2 * 3 + 1] = pt.y + ortho.y * halfH;
+      this.trailPositions[v2 * 3 + 2] = pt.z + ortho.z * halfH;
+
+      this.trailPositions[v3 * 3] = pt.x - ortho.x * halfH;
+      this.trailPositions[v3 * 3 + 1] = pt.y - ortho.y * halfH;
+      this.trailPositions[v3 * 3 + 2] = pt.z - ortho.z * halfH;
+
+      for (const vi of [v0, v1, v2, v3]) {
+        this.trailColors[vi * 3] = tmpCol.r;
+        this.trailColors[vi * 3 + 1] = tmpCol.g;
+        this.trailColors[vi * 3 + 2] = tmpCol.b;
+      }
+    }
+
+    (this.trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.trailGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public launchArc(params: BallShotParams): void {
@@ -139,6 +404,8 @@ export class TennisBall {
     this.startPos.copy(params.start);
     this.position.copy(params.start);
     this.prevPos.copy(params.start);
+    this.clearTrail();
+    this.trailHistory.push(params.start.clone());
 
     // 普通球落点钳位在界内（留 0.3m 安全边距），避免新手误抽界外
     const clampedX = Math.max(-(HALF_W - SAFE_MARGIN), Math.min(HALF_W - SAFE_MARGIN, params.targetX));
@@ -156,7 +423,9 @@ export class TennisBall {
     this.fromOverload = !!params.fromOverload;
     this.fromServe = !!params.fromServe;
 
+    this.mesh.position.copy(this.position);
     this.syncAppearance();
+    this.syncShadow();
   }
 
   public launchLaser(start: THREE.Vector3, targetX: number, targetZ: number, lastHitter: PlayerIndex): void {
@@ -175,13 +444,17 @@ export class TennisBall {
     this.laserOrigin.copy(start);
     this.lastHitter = lastHitter;
     this.special = 'laser_ult';
+    this.clearTrail();
 
     const dir = new THREE.Vector3(targetX - start.x, 0, targetZ - start.z);
     if (dir.lengthSq() < 0.01) dir.set(0, 0, lastHitter === 0 ? -1 : 1);
     dir.normalize();
     this.linearVel.copy(dir).multiplyScalar(25.5);
     this.position.y = 1.12;
+    this.trailHistory.push(this.position.clone());
+    this.mesh.position.copy(this.position);
     this.syncAppearance();
+    this.syncShadow();
   }
 
   public setBomb(active: boolean, duration = 4.0): void {
@@ -290,7 +563,11 @@ export class TennisBall {
       bombExploded: false,
     };
 
-    if (!this.active) return events;
+    if (!this.active) {
+      this.shadowMesh.visible = false;
+      this.trailMesh.visible = false;
+      return events;
+    }
     this.hitCooldown = Math.max(0, this.hitCooldown - dt);
     this.prevPos.copy(this.position);
 
@@ -375,6 +652,8 @@ export class TennisBall {
     this.mesh.position.copy(this.position);
     this.mesh.rotation.x += dt * 9;
     this.mesh.rotation.y += dt * 6;
+    this.syncShadow();
+    this.updateTrail(dt);
     return events;
   }
 }

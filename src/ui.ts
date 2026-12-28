@@ -38,6 +38,7 @@ export class UIManager {
   private root: HTMLElement;
   private game: GameController;
   private lastStructKey = '';
+  private lastCalloutId = -1;
   private boundClick = false;
 
   constructor(root: HTMLElement, game: GameController) {
@@ -78,6 +79,15 @@ export class UIManager {
     else if (action === 'rematch') this.game.startMatch();
     else if (action === 'back-ready') this.game.enterReady(this.game.getPlayMode());
     else if (action === 'mute') this.game.toggleMute();
+    else if (action === 'pause-toggle') this.game.togglePause();
+    else if (action === 'pause-resume') this.game.resumeMatch();
+    else if (action === 'pause-restart') {
+      if (this.game.isTutorialActive()) this.game.startTutorial();
+      else this.game.startMatch();
+    } else if (action === 'start-tutorial') this.game.startTutorial();
+    else if (action === 'skip-tutorial') this.game.skipTutorial(false);
+    else if (action === 'tutorial-to-ready') this.game.skipTutorial(true);
+    else if (action === 'practice-char') this.game.switchPracticeCharacter(target.dataset.char as 'penguin' | 'lion' | 'mecha');
   };
 
   private onInput = (e: Event): void => {
@@ -91,6 +101,9 @@ export class UIManager {
     const p0 = state.players[0];
     const p1 = state.players[1];
     const modelsKey = `${state.modelsLoaded.penguin ? 1 : 0}${state.modelsLoaded.lion ? 1 : 0}${state.modelsLoaded.mecha ? 1 : 0}`;
+    if (state.screen === 'onboarding') {
+      return `onboarding|${state.muted ? 1 : 0}|${state.onboardingCursor}`;
+    }
     if (state.screen === 'home') {
       return `home|${state.muted ? 1 : 0}|${state.homeCursor}`;
     }
@@ -98,7 +111,8 @@ export class UIManager {
       return `ready|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${modelsKey}`;
     }
     if (state.screen === 'playing') {
-      return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}`;
+      const t = state.tutorial;
+      return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}|${t?.active ? 1 : 0}|${t?.freePractice ? 1 : 0}|${t?.maskOpen ? 1 : 0}|${t?.step ?? ''}|${t?.highlightHud ? 1 : 0}`;
     }
     if (state.screen === 'chip_select') {
       return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}`;
@@ -110,7 +124,8 @@ export class UIManager {
     const structKey = this.computeStructKey(state);
     if (structKey !== this.lastStructKey) {
       this.lastStructKey = structKey;
-      if (state.screen === 'home') this.buildHome(state);
+      if (state.screen === 'onboarding') this.buildOnboarding(state);
+      else if (state.screen === 'home') this.buildHome(state);
       else if (state.screen === 'ready') this.buildReady(state);
       else if (state.screen === 'playing') this.buildPlaying(state);
       else if (state.screen === 'chip_select') this.buildChipSelect(state);
@@ -119,10 +134,63 @@ export class UIManager {
     }
 
     // 仅原地更新高频数据，绝不销毁按钮/滑条 DOM，彻底杜绝吞点击
-    if (state.screen === 'home') this.patchHome(state);
+    if (state.screen === 'onboarding') this.patchOnboarding(state);
+    else if (state.screen === 'home') this.patchHome(state);
     else if (state.screen === 'ready') this.patchReady(state);
     else if (state.screen === 'playing') this.patchPlaying(state);
     else if (state.screen === 'chip_select') this.patchChipSelect(state);
+  }
+
+  private buildOnboarding(state: GameHUDState): void {
+    const padLabel =
+      state.connectedGamepads > 0
+        ? `已连接 ${state.connectedGamepads} 个手柄`
+        : '未检测到手柄（可用 WASD + Q/E + 空格体验）';
+    this.root.innerHTML = `
+      <div class="overlay onboarding-overlay">
+        <div class="top-chip-row">
+          <span class="badge-brand">MOJHON · 墨将</span>
+          <span id="pad-badge" class="badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}">${padLabel}</span>
+          <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
+        </div>
+        <div class="onboarding-card">
+          <span class="ob-tag">首次游玩 · 1 分钟实战上手</span>
+          <h1>欢迎来到超频网球</h1>
+          <p class="ob-desc">对面陪练发球来袭时，屏幕会切出聚光蒙版，手把手带您在实战里练完 6 项核心操作。</p>
+          <div class="ob-steps">
+            <div><b>1</b> 移动接球走位</div>
+            <div><b>2</b> 180° 精准瞄准</div>
+            <div><b>3</b> 半程控力生冰</div>
+            <div><b>4</b> 满程踩底暴扣</div>
+            <div><b>5</b> 格挡与过热槽</div>
+            <div><b>6</b> 满能超频必杀</div>
+          </div>
+          <div class="ob-actions">
+            <button class="btn-primary ${state.onboardingCursor === 0 ? 'focused' : ''}" data-action="start-tutorial">
+              <span class="btn-big">开始实战新手教学</span>
+              <span class="btn-tip">推荐首次体验 · 支持手柄与键盘</span>
+            </button>
+            <button class="btn-secondary ${state.onboardingCursor === 1 ? 'focused' : ''}" data-action="skip-tutorial">
+              <span class="btn-big">跳过，进入首页</span>
+              <span class="btn-tip">随时可在首页顶部重玩教学</span>
+            </button>
+          </div>
+          <div class="ob-foot">方向键 / 摇杆选择 · A / Enter 确认 · B / Esc 跳过</div>
+        </div>
+      </div>
+    `;
+  }
+
+  private patchOnboarding(state: GameHUDState): void {
+    const badge = document.getElementById('pad-badge');
+    if (badge) {
+      const label =
+        state.connectedGamepads > 0
+          ? `已连接 ${state.connectedGamepads} 个手柄`
+          : '未检测到手柄（可用 WASD + Q/E + 空格体验）';
+      if (badge.textContent !== label) badge.textContent = label;
+      badge.className = `badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}`;
+    }
   }
 
   private buildHome(state: GameHUDState): void {
@@ -139,22 +207,28 @@ export class UIManager {
         </div>
         <div class="home-hero">
           <h1 class="home-title">超频网球</h1>
-          <p class="home-sub">双摇杆落点 · 霍尔线性扳机 · 握把包络震动 · 全局体感映射</p>
-          <div class="home-cta-row">
+          <p class="home-sub">RS 左右落点 · LT 青蓝切削 · RT 橙红暴扣 · 握把包络震动</p>
+          <div class="home-cta-row three-col">
             <button class="btn-primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
               <span class="btn-big">单人挑战</span>
               <span class="btn-tip">对战 3 档 AI 机器人</span>
             </button>
             <button class="btn-secondary ${state.homeCursor === 1 ? 'focused' : ''}" data-action="mode-2p">
               <span class="btn-big">双人分屏</span>
-              <span class="btn-tip">16:9 横屏左右双相机对战</span>
+              <span class="btn-tip">16:9 横屏双相机对战</span>
+            </button>
+            <button class="btn-secondary btn-tut-entry ${state.homeCursor === 2 ? 'focused' : ''}" data-action="start-tutorial">
+              <span class="btn-big">新手教学</span>
+              <span class="btn-tip">6 步蒙版 + 自由练习场</span>
             </button>
           </div>
           <div class="key-strip">
-            <span>菜单：点击 / 方向键 / A·D + Enter</span>
-            <span>移动：WASD</span>
-            <span>控力：Q / E</span>
-            <span>格挡/必杀：空格</span>
+            <span>菜单：点击 / 方向键 / 摇杆 + A·Enter</span>
+            <span>移动：LS / WASD</span>
+            <span>左右落点：RS / J·L</span>
+            <span>切削：LT / Q</span>
+            <span>暴扣：RT / E</span>
+            <span>格挡·必杀：LT+RT / 空格</span>
           </div>
         </div>
       </div>
@@ -180,7 +254,7 @@ export class UIManager {
     return `
       <div class="ready-card ${p.ready ? 'is-ready' : ''}" style="--accent:${spec.accentHex}">
         <div class="rc-head">
-          <span class="rc-tag">P${idx + 1} ${idx === 0 ? '左侧/下方' : '右侧/对面'}</span>
+          <span class="rc-tag">P${idx + 1} ${idx === 0 ? '左侧/下方' : '右侧/对面'} · <b>${spec.name}</b></span>
           <span id="rc-src-${idx}" class="rc-src">${p.input.source === 'gamepad' ? '手柄已接入' : '键盘兜底'}</span>
         </div>
         <div class="rc-char-row">
@@ -194,13 +268,17 @@ export class UIManager {
           }).join('')}
         </div>
         <div class="rc-info">
-          <div class="rc-title">${spec.name} · <span>${spec.roleTag}</span></div>
           <p><strong>${spec.passiveName}：</strong>${spec.passiveShort}</p>
           <p><strong>${spec.ultName}：</strong>${spec.ultShort}</p>
         </div>
-        <div class="rc-mode-row">
-          <button class="mode-pill ${p.controlMode === 'stick' ? 'active' : ''}" data-action="ctrl-stick" data-player="${idx}">摇杆模式</button>
-          <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感模式</button>
+        <div class="rc-bottom-row">
+          <div class="rc-mode-row">
+            <button class="mode-pill ${p.controlMode === 'stick' ? 'active' : ''}" data-action="ctrl-stick" data-player="${idx}">摇杆</button>
+            <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感</button>
+          </div>
+          <button class="btn-ready ${p.ready ? 'ready-on' : ''}" data-action="ready-toggle" data-player="${idx}">
+            ${p.ready ? '已准备（取消）' : '确认准备 (A)'}
+          </button>
         </div>
         ${
           showCalib
@@ -218,17 +296,19 @@ export class UIManager {
               </div>`
             : ''
         }
-        <button class="btn-ready ${p.ready ? 'ready-on' : ''}" data-action="ready-toggle" data-player="${idx}">
-          ${p.ready ? '已准备（点击取消）' : '确认准备 (A 键 / Enter)'}
-        </button>
       </div>
     `;
   }
 
   private buildReady(state: GameHUDState): void {
     const scoreOpts = state.ruleset === 'classic' ? [5, 7] : [7, 9];
+    const is2p = state.playMode === '2p';
+    const p0Spec = CHARACTERS[state.players[0].charId];
+    const p1Spec = CHARACTERS[state.players[1].charId];
+
     this.root.innerHTML = `
       <div class="overlay ready-overlay">
+        ${is2p ? '<div class="split-divider"></div>' : ''}
         <div class="ready-topbar">
           <button class="btn-ghost" data-action="home">← 返回首页</button>
           <div class="switch-group">
@@ -243,7 +323,7 @@ export class UIManager {
               .join('')}
           </div>
           ${
-            state.playMode === '1p'
+            !is2p
               ? `<div class="switch-group">
                   ${AI_ORDER.map(
                     (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
@@ -251,12 +331,30 @@ export class UIManager {
                 </div>`
               : ''
           }
+          <button class="btn-icon" data-action="start-tutorial">新手教学</button>
           <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
         </div>
 
-        <div class="ready-cards ${state.playMode === '2p' ? 'two-col' : 'one-col'}">
+        <div class="ready-stage-badges ${is2p ? 'two-col' : 'one-col'}">
+          <div class="stage-nameplate" style="--accent:${p0Spec.accentHex}">
+            <span class="np-player">P1</span>
+            <strong>${p0Spec.name}</strong>
+            <small>${p0Spec.roleTag}</small>
+          </div>
+          ${
+            is2p
+              ? `<div class="stage-nameplate" style="--accent:${p1Spec.accentHex}">
+                  <span class="np-player p2">P2</span>
+                  <strong>${p1Spec.name}</strong>
+                  <small>${p1Spec.roleTag}</small>
+                </div>`
+              : ''
+          }
+        </div>
+
+        <div class="ready-cards ${is2p ? 'two-col' : 'one-col'}">
           ${this.renderReadyCard(state.players[0], 0, state)}
-          ${state.playMode === '2p' ? this.renderReadyCard(state.players[1], 1, state) : ''}
+          ${is2p ? this.renderReadyCard(state.players[1], 1, state) : ''}
         </div>
       </div>
     `;
@@ -277,10 +375,10 @@ export class UIManager {
     }
   }
 
-  private renderHudWidget(p: PlayerRuntimeHUD, idx: PlayerIndex): string {
+  private renderHudWidget(p: PlayerRuntimeHUD, idx: PlayerIndex, elevated = false): string {
     const accent = idx === 0 ? '#00d4ff' : '#f55b00';
     return `
-      <div class="hw-hud ${idx === 0 ? 'left' : 'right'}" style="--accent:${accent}">
+      <div class="hw-hud ${idx === 0 ? 'left' : 'right'} ${elevated ? 'tut-elevated' : ''}" style="--accent:${accent}">
         <div class="hw-row">
           <div class="hw-meta">
             <span class="hw-name">P${idx + 1} ${CHARACTERS[p.charId].name}</span>
@@ -327,31 +425,151 @@ export class UIManager {
     `;
   }
 
+  private renderPauseOverlay(state: GameHUDState): string {
+    const items: Array<{ label: string; action: string }> = [
+      { label: '继续对局', action: 'pause-resume' },
+      { label: state.tutorial?.active ? '重开教学' : '重开本局', action: 'pause-restart' },
+      { label: '重玩新手教学', action: 'start-tutorial' },
+      { label: '返回选人', action: 'back-ready' },
+      { label: '返回首页', action: 'home' },
+    ];
+    return `
+      <div class="overlay pause-overlay">
+        <div class="pause-card">
+          <div class="pause-head">
+            <span class="badge-brand">已暂停</span>
+            <h2>超频网球</h2>
+          </div>
+          <div class="pause-actions">
+            ${items
+              .map(
+                (it, idx) => `
+                  <button class="pause-btn ${state.pauseCursor === idx ? 'focused' : ''}" data-action="${it.action}">
+                    ${it.label}
+                  </button>
+                `,
+              )
+              .join('')}
+          </div>
+          <div class="pause-hint">方向键 / 摇杆上下选择 · A / Enter 确认 · Start / Esc 继续</div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderTutorialOverlay(state: GameHUDState): string {
+    const t = state.tutorial;
+    if (!t || !t.active || !t.maskOpen || t.freePractice) return '';
+
+    const alignClass = t.cardAlign === 'left' ? 'align-left' : t.cardAlign === 'center' ? 'align-center' : 'align-right';
+    const meterHtml = t.showDepthMeter
+      ? `<div class="tut-depth-box">
+          <div class="tut-depth-head">
+            <span>实时 RT 扳机深度</span>
+            <b id="tut-depth-val">${Math.round(t.liveDepth * 100)}%</b>
+          </div>
+          <div class="tut-depth-track">
+            <div class="tut-zone-smash-wide">80%+</div>
+            <div id="tut-depth-fill" class="tut-depth-fill" style="width:${Math.round(t.liveDepth * 100)}%"></div>
+          </div>
+        </div>`
+      : '';
+
+    return `
+      <div id="tut-mask" class="tutorial-mask" style="--spot-x:${t.spotX.toFixed(1)}%;--spot-y:${t.spotY.toFixed(1)}%;--spot-r:${t.spotRadius}px"></div>
+      <div id="tut-spot-ring" class="tutorial-spot-ring" style="left:${t.spotX.toFixed(1)}%;top:${t.spotY.toFixed(1)}%;width:${t.spotRadius * 1.45}px;height:${t.spotRadius * 1.45}px"></div>
+      <div class="tutorial-card ${alignClass}">
+        <div class="tut-card-head">
+          <span class="tut-step-badge">实战教学 ${t.stepIndex} / ${t.totalSteps}</span>
+        </div>
+        <h3>${t.title}</h3>
+        <div class="tut-keys">
+          <div class="tut-key-pill pad"><em>手柄</em><strong>${t.padHint}</strong></div>
+          <div class="tut-key-pill kb"><em>键盘</em><strong>${t.kbHint}</strong></div>
+        </div>
+        <p>${t.detail}</p>
+        ${meterHtml}
+      </div>
+    `;
+  }
+
+  private renderPracticeBar(state: GameHUDState): string {
+    const t = state.tutorial;
+    if (!t?.freePractice) return '';
+    const p0 = state.players[0];
+    return `
+      <div class="practice-bar">
+        <span class="prac-badge">自由练习场 · 不记分</span>
+        <div class="prac-chars">
+          ${CHARACTER_ORDER.map(
+            (cid) =>
+              `<button class="prac-char-btn ${p0.charId === cid ? 'active' : ''}" data-action="practice-char" data-char="${cid}">${CHARACTERS[cid].name}</button>`,
+          ).join('')}
+        </div>
+        <div class="prac-actions">
+          <button class="btn-tiny prac-go" data-action="tutorial-to-ready">去打单人赛</button>
+          <button class="btn-tiny" data-action="start-tutorial">重播教学</button>
+          <button class="btn-tiny" data-action="skip-tutorial">回首页</button>
+        </div>
+      </div>
+      <div class="practice-hint">LT / Q 青蓝切削 · RT / E 低平暴扣（≥80%满程） · RS / J·L 左右落点 · LT+RT / 空格 格挡/必杀 · LB/RB 换角色</div>
+    `;
+  }
+
   private buildPlaying(state: GameHUDState): void {
     const isSplit = state.playMode === '2p';
+    const tut = state.tutorial;
+    const hudElevated = !!(tut?.active && tut.maskOpen && tut.highlightHud && !tut.freePractice);
     this.root.innerHTML = `
       <div class="play-hud">
         ${isSplit ? '<div class="split-divider"></div>' : ''}
         <div id="ult-alert" class="ult-alert" style="display:none"><span>准备格挡！(LT + RT)</span></div>
-        <div class="score-topbar">
-          <button class="btn-tiny" data-action="home">首页</button>
-          <div class="score-pill">
-            <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
-            <span class="sc-mid">
-              <b>${state.ruleset === 'classic' ? '经典' : '乱斗'} · ${state.targetScore}分</b>
-              <small id="sc-rally">待发球</small>
-            </span>
-            <span id="sc-p2" class="sc p2">${state.players[1].score}</span>
+        <div class="score-topbar ${hudElevated ? 'tut-elevated-bar' : ''}">
+          <div class="top-left-tools">
+            <button class="btn-tiny" data-action="pause-toggle">暂停</button>
+            <button class="btn-tiny" data-action="home">首页</button>
+          </div>
+          <div class="top-center-cluster">
+            <div class="top-en-slot p1" id="top-en-wrap-0">
+              <div class="top-en-head"><span>P1 能量</span><b id="top-en-txt-0">0%</b></div>
+              <div class="top-en-track"><div id="top-en-bar-0" class="top-en-fill p1" style="width:0%"></div></div>
+              <div id="top-ult-0" class="top-ult-pill" style="display:none">⚡ 必杀就绪！LT+RT</div>
+            </div>
+            <div class="score-pill">
+              <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
+              <span class="sc-mid">
+                <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : `${state.ruleset === 'classic' ? '经典' : '乱斗'} · ${state.targetScore}分`}</b>
+                <small id="sc-rally">${tut?.freePractice ? '无限喂球' : tut?.active ? `步骤 ${tut.stepIndex}/${tut.totalSteps}` : '待发球'}</small>
+              </span>
+              <span id="sc-p2" class="sc p2">${state.players[1].score}</span>
+            </div>
+            <div class="top-en-slot p2" id="top-en-wrap-1">
+              <div class="top-en-head"><span>${isSplit ? 'P2 能量' : 'AI 能量'}</span><b id="top-en-txt-1">0%</b></div>
+              <div class="top-en-track"><div id="top-en-bar-1" class="top-en-fill p2" style="width:0%"></div></div>
+              <div id="top-ult-1" class="top-ult-pill" style="display:none">⚡ 必杀就绪！</div>
+            </div>
           </div>
           <div class="top-right-tools">
             <span id="fps-badge" class="fps-badge">${state.fps} FPS</span>
             <button class="btn-tiny" data-action="mute">${state.muted ? '静音' : '音效'}</button>
           </div>
         </div>
+        ${tut?.active && !tut.freePractice ? '<button class="btn-tiny tut-skip-btn" data-action="skip-tutorial">跳过教学</button>' : ''}
+        ${this.renderPracticeBar(state)}
         <div id="bomb-timer" class="bomb-timer" style="display:none"></div>
         <div id="event-banner" class="event-banner" style="display:none"></div>
-        ${this.renderHudWidget(state.players[0], 0)}
+        <div id="hit-callout" class="hit-callout" style="display:none">
+          <div id="callout-main" class="callout-main"></div>
+          <div id="callout-sub" class="callout-sub"></div>
+        </div>
+        <div id="energy-pops" class="energy-pops"></div>
+        <div id="first-tip" class="first-match-tip" style="display:none">
+          LT/Q 青蓝切削 · RT/E 橙红暴扣(≥80%) · RS 左右落点 · LT+RT 格挡/必杀
+        </div>
+        ${this.renderHudWidget(state.players[0], 0, hudElevated)}
         ${isSplit || !state.players[1].isAi ? this.renderHudWidget(state.players[1], 1) : ''}
+        ${this.renderTutorialOverlay(state)}
+        ${state.paused ? this.renderPauseOverlay(state) : ''}
       </div>
     `;
     this.patchPlaying(state);
@@ -401,6 +619,102 @@ export class UIManager {
       } else {
         bannerEl.style.display = 'none';
       }
+    }
+
+    // 线性扳机大字爆评（原地更新，不销毁按钮 DOM）
+    const calloutEl = document.getElementById('hit-callout');
+    if (calloutEl) {
+      if (state.callout && state.callout.remaining > 0) {
+        const c = state.callout;
+        calloutEl.style.display = 'flex';
+        const mainEl = document.getElementById('callout-main');
+        const subEl = document.getElementById('callout-sub');
+        if (mainEl) {
+          mainEl.textContent = c.text;
+          mainEl.style.color = c.color;
+        }
+        if (subEl) {
+          subEl.textContent = c.subText;
+        }
+        calloutEl.style.background = c.accentBg;
+        const fadeRatio = Math.min(1, c.remaining / 0.22);
+        calloutEl.style.opacity = fadeRatio.toFixed(2);
+        if (c.id !== this.lastCalloutId) {
+          this.lastCalloutId = c.id;
+          calloutEl.classList.remove('pop');
+          void calloutEl.offsetWidth;
+          calloutEl.classList.add('pop');
+        }
+      } else {
+        calloutEl.style.display = 'none';
+      }
+    }
+
+    // 首次进局 3 秒极简操作提示条
+    const tipEl = document.getElementById('first-tip');
+    if (tipEl) {
+      if (state.showFirstMatchTip && state.firstMatchTipOpacity > 0.01) {
+        tipEl.style.display = 'block';
+        tipEl.style.opacity = state.firstMatchTipOpacity.toFixed(2);
+      } else {
+        tipEl.style.display = 'none';
+      }
+    }
+
+    // 实战教学蒙版聚光位置与实时线性力度槽原地更新（绝不销毁 DOM）
+    const tut = state.tutorial;
+    if (tut?.active && tut.maskOpen && !tut.freePractice) {
+      const maskEl = document.getElementById('tut-mask');
+      if (maskEl) {
+        maskEl.style.setProperty('--spot-x', `${tut.spotX.toFixed(1)}%`);
+        maskEl.style.setProperty('--spot-y', `${tut.spotY.toFixed(1)}%`);
+        maskEl.style.setProperty('--spot-r', `${tut.spotRadius}px`);
+      }
+      const ringEl = document.getElementById('tut-spot-ring');
+      if (ringEl) {
+        ringEl.style.left = `${tut.spotX.toFixed(1)}%`;
+        ringEl.style.top = `${tut.spotY.toFixed(1)}%`;
+        ringEl.style.width = `${tut.spotRadius * 1.45}px`;
+        ringEl.style.height = `${tut.spotRadius * 1.45}px`;
+      }
+      const dFill = document.getElementById('tut-depth-fill');
+      const dVal = document.getElementById('tut-depth-val');
+      const pct = Math.round(Math.max(0, Math.min(1, tut.liveDepth)) * 100);
+      if (dFill) {
+        dFill.style.width = `${pct}%`;
+        dFill.style.background = pct >= 80 ? '#f55b00' : '#94a3b8';
+      }
+      if (dVal) {
+        dVal.textContent = `${pct}%`;
+      }
+    }
+
+    // 顶部比分栏两侧醒目大号常驻能量槽原地更新
+    for (const idx of [0, 1] as PlayerIndex[]) {
+      const p = state.players[idx];
+      const pct = Math.round(Math.max(0, Math.min(100, p.energy)));
+      const full = pct >= 100;
+      const barEl = document.getElementById(`top-en-bar-${idx}`);
+      const txtEl = document.getElementById(`top-en-txt-${idx}`);
+      const wrapEl = document.getElementById(`top-en-wrap-${idx}`);
+      const ultEl = document.getElementById(`top-ult-${idx}`);
+      if (barEl) barEl.style.width = `${pct}%`;
+      if (txtEl) txtEl.textContent = full ? '100% 满' : `${pct}%`;
+      if (wrapEl) wrapEl.classList.toggle('is-full', full);
+      if (ultEl) ultEl.style.display = full ? 'block' : 'none';
+    }
+
+    // 每次涨能飘字原地更新
+    const popsWrap = document.getElementById('energy-pops');
+    if (popsWrap) {
+      popsWrap.innerHTML = state.energyPops
+        .map((ep) => {
+          const prog = 1 - Math.max(0, ep.remaining) / Math.max(0.01, ep.duration);
+          const yOff = prog * 46;
+          const alpha = Math.max(0, 1 - Math.pow(prog, 1.8));
+          return `<div class="energy-pop" style="left:${ep.xPct.toFixed(1)}%;top:calc(${ep.yPct.toFixed(1)}% - ${yOff.toFixed(1)}px);opacity:${alpha.toFixed(2)};color:${ep.color}">${ep.label}</div>`;
+        })
+        .join('');
     }
 
     const nowMs = performance.now();
