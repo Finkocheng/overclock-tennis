@@ -328,89 +328,6 @@ function buildProceduralCharacter(charId: CharacterId): {
   return { root, body, head, armL, armR, legL, legR, racket };
 }
 
-function buildAimArrowGroup(colorHex: number): THREE.Group {
-  const g = new THREE.Group();
-  g.position.y = 0.048;
-
-  // 180° 地面弧形导轨（越过角色头部投影范围，提升俯视角可读性）
-  const arc = new THREE.Mesh(
-    new THREE.RingGeometry(1.08, 1.2, 32, 1, -Math.PI * 0.48, Math.PI * 0.96),
-    new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.62,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  arc.rotation.x = -Math.PI / 2;
-  arc.rotation.z = -Math.PI / 2; // 令弧线正面朝向 +Z（角色前方/球网方向）
-  arc.renderOrder = 2;
-  g.add(arc);
-
-  // 旋转指向指针子组
-  const pointer = new THREE.Group();
-  pointer.name = 'aim_pointer';
-  g.add(pointer);
-
-  // 发光引导杆
-  const shaft = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.18, 1.7),
-    new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  shaft.rotation.x = -Math.PI / 2;
-  shaft.position.z = 2.15;
-  shaft.renderOrder = 2;
-  pointer.add(shaft);
-
-  // 锐利发光三角形箭尖（前延至 3.22m 完全越过 Q 版大头与热量条俯视遮挡）
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, 0.5);
-  arrowShape.lineTo(-0.4, -0.16);
-  arrowShape.lineTo(0, 0.02);
-  arrowShape.lineTo(0.4, -0.16);
-  arrowShape.closePath();
-  const tipGeo = new THREE.ShapeGeometry(arrowShape);
-  const tipMat = new THREE.MeshBasicMaterial({
-    color: colorHex,
-    transparent: true,
-    opacity: 0.95,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const tip = new THREE.Mesh(tipGeo, tipMat);
-  tip.rotation.x = Math.PI / 2; // +Y 映射为 +Z 指向正前方
-  tip.position.z = 3.22;
-  tip.renderOrder = 2;
-  pointer.add(tip);
-
-  // 内核亮白小箭尖（提高辨识度）
-  const innerTip = new THREE.Mesh(
-    tipGeo,
-    new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  innerTip.rotation.x = Math.PI / 2;
-  innerTip.scale.set(0.55, 0.55, 1);
-  innerTip.position.set(0, 0.004, 3.22);
-  innerTip.renderOrder = 2;
-  pointer.add(innerTip);
-
-  g.visible = false;
-  return g;
-}
-
 function buildUltPillarGroup(): { group: THREE.Group; outerMat: THREE.MeshBasicMaterial; ringMat: THREE.MeshBasicMaterial } {
   const group = new THREE.Group();
   const outerMat = new THREE.MeshBasicMaterial({
@@ -477,17 +394,14 @@ function buildMechaHoloScope(): THREE.Group {
     blending: THREE.AdditiveBlending,
   });
 
-  // 外层六边形战术框
   const hexRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 0.96, 6), cyanMat);
   hexRing.name = 'holo_outer';
   group.add(hexRing);
 
-  // 内层细圆准星
   const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.5, 24), brightMat);
   innerRing.name = 'holo_inner';
   group.add(innerRing);
 
-  // 十字瞄准线（留中心缺口）
   for (const [x, y, w, h] of [
     [-0.68, 0, 0.34, 0.04],
     [0.68, 0, 0.34, 0.04],
@@ -499,7 +413,6 @@ function buildMechaHoloScope(): THREE.Group {
     group.add(bar);
   }
 
-  // 四角 L 型全息括号
   for (const sx of [-1, 1]) {
     for (const sy of [-1, 1]) {
       const hBar = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.055), cyanMat);
@@ -513,6 +426,62 @@ function buildMechaHoloScope(): THREE.Group {
 
   group.visible = false;
   return group;
+}
+
+// 极限时机回击收缩金环（挂在防守方脚下，合环瞬间亮白闪光提示精确按 LT/RT）
+function buildParryTimingRing(): {
+  group: THREE.Group;
+  innerRing: THREE.Mesh;
+  outerRing: THREE.Mesh;
+  innerMat: THREE.MeshBasicMaterial;
+  outerMat: THREE.MeshBasicMaterial;
+} {
+  const group = new THREE.Group();
+  group.position.y = 0.082;
+
+  // 暗色高对比底圈，保证在冰面上也清晰
+  const darkBack = new THREE.Mesh(
+    new THREE.RingGeometry(0.84, 1.12, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0x071222,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  darkBack.rotation.x = -Math.PI / 2;
+  darkBack.renderOrder = 6;
+  group.add(darkBack);
+
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.04, 36), innerMat);
+  innerRing.rotation.x = -Math.PI / 2;
+  innerRing.position.y = 0.004;
+  innerRing.renderOrder = 7;
+  group.add(innerRing);
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.95,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.94, 1.12, 36), outerMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = 0.008;
+  outerRing.renderOrder = 8;
+  group.add(outerRing);
+
+  group.visible = false;
+  return { group, innerRing, outerRing, innerMat, outerMat };
 }
 
 export class CharacterRig {
@@ -540,18 +509,17 @@ export class CharacterRig {
   private chargeArcMesh: THREE.Mesh;
   private ultHaloMesh: THREE.Mesh;
   private magnetHaloMesh: THREE.Mesh;
-  private aimArrowGroup: THREE.Group;
-  private aimPointerGroup: THREE.Object3D | null = null;
+  private debuffRingMesh: THREE.Mesh;
+  private debuffRingMat: THREE.MeshBasicMaterial;
   private ultPillar: ReturnType<typeof buildUltPillarGroup>;
   private mechaHoloScope: THREE.Group;
+  private parryRing: ReturnType<typeof buildParryTimingRing>;
   private frozenCubeMesh: THREE.Mesh;
   private starGroup = new THREE.Group();
   private shockArcGroup = new THREE.Group();
-  private heatPips: THREE.Mesh[] = [];
-  private overheatWarnGroup = new THREE.Group();
   private elapsed = 0;
 
-  // 运行时覆盖
+  // 运行时覆盖（支持巨无霸拍线性无限叠加）
   private racketScaleTarget = 1.0;
   private racketScaleCur = 1.0;
 
@@ -568,11 +536,6 @@ export class CharacterRig {
     this.chargeArcMesh.position.y = 0.05;
     this.chargeArcMesh.visible = false;
     this.root.add(this.chargeArcMesh);
-
-    // 脚下 180° 发光指向箭头
-    this.aimArrowGroup = buildAimArrowGroup(playerIndex === 0 ? 0x00d4ff : 0xf55b00);
-    this.aimPointerGroup = this.aimArrowGroup.getObjectByName('aim_pointer') ?? null;
-    this.root.add(this.aimArrowGroup);
 
     // 满能量专属光环
     this.ultHaloMesh = new THREE.Mesh(
@@ -594,67 +557,42 @@ export class CharacterRig {
     this.magnetHaloMesh.visible = false;
     this.root.add(this.magnetHaloMesh);
 
+    // 负面减速状态脚下光环（灼烧橙红 / 电磁青蓝）
+    this.debuffRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf55b00,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.debuffRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.82, 24), this.debuffRingMat);
+    this.debuffRingMesh.rotation.x = -Math.PI / 2;
+    this.debuffRingMesh.position.y = 0.062;
+    this.debuffRingMesh.visible = false;
+    this.root.add(this.debuffRingMesh);
+
+    // 极限时机回击收缩金环
+    this.parryRing = buildParryTimingRing();
+    this.root.add(this.parryRing.group);
+
     // 必杀聚能光柱 + 超频机甲全息瞄准框
     this.ultPillar = buildUltPillarGroup();
     this.root.add(this.ultPillar.group);
     this.mechaHoloScope = buildMechaHoloScope();
     this.root.add(this.mechaHoloScope);
 
-    // 球拍旁/头顶常驻 3 格过热热量条（双面贯通设计，P1/P2 正背视角均清晰可见 3 格分隔）
-    const heatBg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.84, 0.2, 0.04),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.92 }),
-    );
-    heatBg.position.set(0, 2.06, 0);
-    heatBg.renderOrder = 4;
-    this.root.add(heatBg);
-    const pipGeo = new THREE.BoxGeometry(0.22, 0.12, 0.09);
-    for (let i = 0; i < 3; i++) {
-      const pip = new THREE.Mesh(
-        pipGeo,
-        new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.96 }),
-      );
-      pip.position.set(-0.26 + i * 0.26, 2.06, 0);
-      pip.renderOrder = 5;
-      this.root.add(pip);
-      this.heatPips.push(pip);
-    }
-
-    // 过热禁用期头顶清晰红色警告闪烁标（正立警告三角 + 叹号）
-    const warnFrame = new THREE.Mesh(
-      new THREE.RingGeometry(0.18, 0.26, 3),
-      new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }),
-    );
-    warnFrame.rotation.z = Math.PI / 2;
-    this.overheatWarnGroup.add(warnFrame);
-    const bang = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.14, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    bang.position.y = 0.015;
-    this.overheatWarnGroup.add(bang);
-    const dot = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.045, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    dot.position.y = -0.075;
-    this.overheatWarnGroup.add(dot);
-    this.overheatWarnGroup.position.set(0, 2.42, 0);
-    this.overheatWarnGroup.visible = false;
-    this.root.add(this.overheatWarnGroup);
-
     // 极寒企鹅必杀：半透明折射大冰块
     this.frozenCubeMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.38, 1.78, 1.38),
+      new THREE.BoxGeometry(1.42, 1.82, 1.42),
       new THREE.MeshPhysicalMaterial({
         color: 0x7dd3fc,
         emissive: 0x0ea5e9,
-        emissiveIntensity: 0.25,
+        emissiveIntensity: 0.35,
         roughness: 0.08,
         metalness: 0.05,
         transmission: 0.5,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.66,
       }),
     );
     this.frozenCubeMesh.position.y = 0.92;
@@ -687,6 +625,10 @@ export class CharacterRig {
     this.setCharacter(initialChar);
   }
 
+  public getVisualModelRoot(): THREE.Object3D {
+    return this.modelContainer;
+  }
+
   private collectFlashMaterials(obj: THREE.Object3D): void {
     this.flashMaterials = [];
     const seen = new Set<THREE.MeshStandardMaterial>();
@@ -715,19 +657,23 @@ export class CharacterRig {
     this.hitFlashTimer = Math.max(this.hitFlashTimer, duration);
   }
 
-  public setAimArrow(visible: boolean, targetX = 0, targetZ = 0, playerX = 0, playerZ = 0): void {
-    this.aimArrowGroup.visible = visible;
-    if (!visible || !this.aimPointerGroup) return;
-    // 在角色局部坐标系中：P1 面向 -Z (root.rotation.y = Math.PI)，P2 面向 +Z (root.rotation.y = 0)
-    // 因此局部 +Z 始终指向球网正前方，局部 +X 对 P1 是世界 -X，对 P2 是世界 +X
-    const dxWorld = targetX - playerX;
-    const dzWorld = targetZ - playerZ;
-    const forwardDist = Math.max(0.4, this.playerIndex === 0 ? -dzWorld : dzWorld);
-    const localX = this.playerIndex === 0 ? -dxWorld : dxWorld;
-    const angle = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, Math.atan2(localX, forwardDist)));
-    this.aimPointerGroup.rotation.y = angle;
-    const stretch = 0.92 + Math.min(0.28, Math.hypot(dxWorld, dzWorld) * 0.016);
-    this.aimPointerGroup.scale.set(1, 1, stretch);
+  public setParryTimingRing(visible: boolean, progress = 0, inWindow = false): void {
+    this.parryRing.group.visible = visible;
+    if (!visible) return;
+    const clamped = Math.max(0, Math.min(1, progress));
+    // 外环随必杀贴近从 2.5× 急缩至 0.96×，进入极限窗瞬间亮白金闪光
+    const outerScale = THREE.MathUtils.lerp(2.55, 0.96, clamped);
+    this.parryRing.outerRing.scale.set(outerScale, outerScale, 1);
+    if (inWindow) {
+      const flash = Math.sin(this.elapsed * 42) > 0;
+      this.parryRing.outerMat.color.setHex(flash ? 0xffffff : 0xfacc15);
+      this.parryRing.innerMat.color.setHex(0xffffff);
+      this.parryRing.innerRing.scale.setScalar(1.08);
+    } else {
+      this.parryRing.outerMat.color.setHex(0xef4444);
+      this.parryRing.innerMat.color.setHex(0xfacc15);
+      this.parryRing.innerRing.scale.setScalar(1.0);
+    }
   }
 
   public getRacketWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -787,7 +733,6 @@ export class CharacterRig {
       if (mesh.isMesh && mesh.material) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        // 克隆材质实例，避免 P1/P2 选用同一角色时受击瞬闪互相串色
         if (Array.isArray(mesh.material)) {
           mesh.material = mesh.material.map((m) => m.clone());
         } else {
@@ -798,7 +743,7 @@ export class CharacterRig {
           if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const sm = m as THREE.MeshStandardMaterial;
             sm.envMapIntensity = 0.55;
-            sm.side = THREE.DoubleSide; // 兼容切片边缘薄片面
+            sm.side = THREE.DoubleSide;
           }
         }
       }
@@ -807,7 +752,6 @@ export class CharacterRig {
     const animPivot = new THREE.Group();
     animPivot.add(cloned);
 
-    // 查找标准挂点并挂接独立球拍枢轴，便于静态 .glb 完整左右挥拍
     const racket = createRacketMesh(CHARACTERS[charId].accentColor);
     const racketPivot = new THREE.Group();
     const socketR = cloned.getObjectByName('Socket_Racket_R');
@@ -861,17 +805,17 @@ export class CharacterRig {
     chargeSide: 'left' | 'right' | 'dual' | null,
     chargeDepth: number,
     ultReady: boolean,
-    heat: number,
-    overheated: boolean,
     frozen: boolean,
     hitWall: boolean,
     shocked: boolean,
     ultChanneling = false,
+    burnSlowed = false,
+    empSlowed = false,
   ): void {
     this.elapsed += dt;
     this.racketScaleCur += (this.racketScaleTarget - this.racketScaleCur) * Math.min(1, dt * 12);
 
-    // 受击 2~3 帧纯白/红橙瞬闪（街霸 6 扎实打击感）
+    // 受击 2~3 帧纯白/红橙瞬闪
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
       const flashing = this.hitFlashTimer > 0;
@@ -892,20 +836,19 @@ export class CharacterRig {
         this.activeAnim = moveLen > 0.15 ? 'Run' : 'Idle';
       }
     } else if (!frozen && !hitWall && !shocked) {
-      if (chargeSide === 'dual') this.activeAnim = 'Block';
-      else if (chargeSide === 'left') this.activeAnim = 'Charge_L';
+      if (chargeSide === 'left') this.activeAnim = 'Charge_L';
       else if (chargeSide === 'right') this.activeAnim = 'Charge_R';
       else this.activeAnim = moveLen > 0.15 ? 'Run' : 'Idle';
     }
 
-    // 脚下线性扳机力度弧（青蓝 30%~65% / 橙红 ≥85%）
-    if (chargeSide !== null && chargeDepth > 0.1) {
+    // 脚下线性扳机力度弧（LT 青蓝 / RT ≥80% 橙红）
+    if (chargeSide !== null && chargeSide !== 'dual' && chargeDepth > 0.1) {
       this.chargeArcMesh.visible = true;
       const s = 0.72 + chargeDepth * 0.65;
       this.chargeArcMesh.scale.set(s, 1, s);
       const mat = this.chargeArcMesh.material as THREE.MeshBasicMaterial;
-      if (chargeDepth >= 0.85) mat.color.setHex(0xf55b00);
-      else if (chargeDepth >= 0.3) mat.color.setHex(0x22d3ee);
+      if (chargeSide === 'left') mat.color.setHex(0x22d3ee);
+      else if (chargeDepth >= 0.8) mat.color.setHex(0xf55b00);
       else mat.color.setHex(0xe2e8f0);
       mat.opacity = 0.45 + chargeDepth * 0.5;
     } else {
@@ -917,6 +860,16 @@ export class CharacterRig {
     if (ultReady) {
       const pulse = 1 + Math.sin(this.elapsed * 8) * 0.08;
       this.ultHaloMesh.scale.set(pulse, 1, pulse);
+    }
+
+    // 灼烧减速 / 电磁减速脚下负面状态环
+    const hasSlowDebuff = burnSlowed || empSlowed;
+    this.debuffRingMesh.visible = hasSlowDebuff && !frozen;
+    if (this.debuffRingMesh.visible) {
+      this.debuffRingMat.color.setHex(burnSlowed ? 0xf55b00 : 0x00d4ff);
+      const dp = 0.96 + Math.sin(this.elapsed * 14) * 0.1;
+      this.debuffRingMesh.scale.set(dp, dp, 1);
+      this.debuffRingMesh.rotation.z += dt * 3.5;
     }
 
     // 必杀聚能光柱与超频机甲全息瞄准框
@@ -945,43 +898,21 @@ export class CharacterRig {
       this.magnetHaloMesh.scale.set(pulse, 1, pulse);
     }
 
-    // 3 格过热热量条 + 过热禁用期头顶清晰红闪警告
-    const warnBlink = Math.sin(this.elapsed * 20) > 0;
-    for (let i = 0; i < 3; i++) {
-      const mat = this.heatPips[i].material as THREE.MeshBasicMaterial;
-      if (overheated) {
-        mat.color.setHex(warnBlink ? 0xef4444 : 0x7f1d1d);
-        mat.opacity = 1.0;
-        const ps = warnBlink ? 1.18 : 0.95;
-        this.heatPips[i].scale.set(ps, ps, 1);
-      } else if (i < heat) {
-        mat.color.setHex(i === 2 ? 0xef4444 : 0xf97316);
-        mat.opacity = 0.95;
-        this.heatPips[i].scale.set(1, 1, 1);
-      } else {
-        mat.color.setHex(0x64748b);
-        mat.opacity = 0.92;
-        this.heatPips[i].scale.set(1, 1, 1);
-      }
-    }
-    this.overheatWarnGroup.visible = overheated;
-    if (overheated) {
-      const ws = warnBlink ? 1.16 : 0.86;
-      this.overheatWarnGroup.scale.setScalar(ws);
-      this.overheatWarnGroup.position.y = 2.42 + Math.sin(this.elapsed * 14) * 0.06;
-    }
-
-    // 冰块 / 金星 / 触电特效
+    // 冰块 / 金星 / 触电特效（含电磁减速期间持续轻电弧）
     this.frozenCubeMesh.visible = frozen;
     this.starGroup.visible = hitWall;
     if (hitWall) {
       this.starGroup.rotation.y += dt * 6;
     }
-    this.shockArcGroup.visible = shocked;
+    this.shockArcGroup.visible = shocked || empSlowed;
     if (shocked) {
       this.shockArcGroup.rotation.y += dt * 16;
       this.modelContainer.position.x = (Math.random() - 0.5) * 0.14;
       this.modelContainer.position.y = Math.abs(Math.sin(this.elapsed * 34)) * 0.24;
+    } else if (empSlowed) {
+      this.shockArcGroup.rotation.y += dt * 8;
+      this.modelContainer.position.x = 0;
+      this.modelContainer.position.y = 0;
     } else {
       this.modelContainer.position.x = 0;
       this.modelContainer.position.y = 0;
@@ -1069,19 +1000,15 @@ export class CharacterRig {
           }
           break;
         }
-        case 'Block': {
-          pv.position.y = -0.06;
-          pv.scale.set(1.06, 0.94, 1.04);
+        case 'Counter': {
+          pv.position.y = 0.12;
+          pv.rotation.y = 0.72;
+          pv.rotation.x = 0.14;
+          pv.scale.set(1.08, 0.96, 1.08);
           if (rp) {
-            rp.position.set(0.0, 0.82, 0.46);
-            rp.rotation.set(-0.4, 0, Math.PI * 0.45);
+            rp.position.set(0.12, 1.05, 0.52);
+            rp.rotation.set(-1.35, 0.55, -0.95);
           }
-          break;
-        }
-        case 'Dive_MissHand': {
-          pv.position.y = 0.08;
-          pv.rotation.z = 0.58;
-          if (rp) rp.rotation.set(-1.35, 0, -0.9);
           break;
         }
         case 'Frozen': {
@@ -1110,7 +1037,6 @@ export class CharacterRig {
       return;
     }
 
-    // 程序化多部件潮玩动作
     const p = this.proceduralParts;
     if (!p) return;
     p.racket.scale.setScalar(this.racketScaleCur);
@@ -1167,19 +1093,12 @@ export class CharacterRig {
         p.racket.rotation.set(1.25, -0.2, -0.2);
         break;
       }
-      case 'Block': {
-        p.body.position.y = 0.65;
-        p.armL.rotation.set(-1.1, 0.5, 0.2);
-        p.armR.rotation.set(-1.1, -0.5, -0.2);
-        p.racket.rotation.set(0.3, 0, 0);
-        break;
-      }
-      case 'Dive_MissHand': {
-        p.body.position.y = 0.48;
-        p.body.rotation.z = 0.62;
-        p.legL.rotation.z = 0.95;
-        p.legR.rotation.z = -0.95;
-        p.armR.rotation.set(-1.4, 0, -1.0);
+      case 'Counter': {
+        p.body.position.y = 0.8;
+        p.body.rotation.y = 0.85;
+        p.armL.rotation.set(-0.9, 0.4, 0.2);
+        p.armR.rotation.set(-1.35, 0.8, -0.65);
+        p.racket.rotation.set(1.3, -0.25, -0.25);
         break;
       }
       case 'Frozen': {
