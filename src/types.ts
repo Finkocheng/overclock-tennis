@@ -5,7 +5,7 @@ export type TutorialStepId =
   | 'aim'
   | 'slice_hit'
   | 'power_smash'
-  | 'block'
+  | 'parry'
   | 'ultimate'
   | 'free_practice';
 
@@ -15,7 +15,7 @@ export interface TutorialHUDState {
   maskOpen: boolean;
   step: TutorialStepId;
   stepIndex: number; // 1 ~ 7
-  totalSteps: number; // 6 (montage) + free_practice
+  totalSteps: number; // 6 (spotlight steps) + free_practice
   title: string;
   padHint: string;
   kbHint: string;
@@ -42,6 +42,16 @@ export interface EnergyPopItem {
   duration: number;
   color: string;
 }
+
+export interface UltCutInState {
+  playerIdx: PlayerIndex;
+  charId: CharacterId;
+  ultName: string;
+  accentHex: string;
+  phase: 'closeup' | 'fpv';
+  progress: number; // 0 ~ 1
+}
+
 export type PlayMode = '1p' | '2p';
 export type Ruleset = 'classic' | 'chaos';
 export type ControlMode = 'stick' | 'motion';
@@ -74,11 +84,11 @@ export const HALF_L = COURT_L / 2;
 export const NET_H = 1.05;
 export const SAFE_MARGIN = 0.3; // 普通球目标落点安全边距，避免新手误抽界外
 export const WALL_HALF_W = 7.4; // 侧墙/折射墙位置
-export const BACK_WALL_Z = 13.8; // 后墙位置（狂狮大招拍墙落点）
+export const BACK_WALL_Z = 13.8; // 后墙位置（烈焰墨墨姬大招拍墙落点）
 export const PLAYER_RADIUS = 0.55;
 export const BASE_SWEET_RADIUS = 2.05; // 高容错磁吸甜区基础半径
 
-// 角色配置表（常规特性不锁左右手，按霍尔扳机深度区间触发）
+// 角色配置表（LT 切削 / RT 踩底暴扣 / 满能 LT+RT 第一视角必杀）
 export interface CharacterSpec {
   id: CharacterId;
   name: string;
@@ -92,7 +102,7 @@ export interface CharacterSpec {
   ultName: string;
   ultShort: string;
   sweetMultiplier: number;
-  passiveDepthRange: [number, number] | null; // null 表示常驻被动
+  passiveDepthRange: [number, number] | null;
   moveSpeed: number;
 }
 
@@ -108,7 +118,7 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
     passiveName: '冰霜切削',
     passiveShort: '按 LT 左扳机打出青蓝高弧切削球，落点生成反光冰面让对手惯性打滑',
     ultName: '绝对零度·冰川爆裂',
-    ultShort: '巨型冰棱球：落地冻半场 6s / 砸中冻进大冰块 / 格挡碎裂留小冰面',
+    ultShort: '巨型冰棱球：落地冻半场 6s / 未精确接中直接冻进大冰块定身',
     sweetMultiplier: 1.0,
     passiveDepthRange: null,
     moveSpeed: 7.4,
@@ -122,9 +132,9 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
     accentColor: 0xf55b00,
     accentHex: '#f55b00',
     passiveName: '炽热爆抽',
-    passiveShort: '按 RT 右扳机踩底（≥80%）打出低平重炮，球速 +15% 并震退单手接球对手',
+    passiveShort: '按 RT 右扳机踩底（≥80%）打出低平重炮，球速 +15% 并震退对手',
     ultName: '陨石天降·破墙重炮',
-    ultShort: '0.6s 红色爆炸预警砸地：炸出陨石坑 / 砸中拍上后墙贴“大”字滑落',
+    ultShort: '0.6s 红色预警砸地：炸出焦黑陨石坑 / 未精确接中轰飞拍上后墙',
     sweetMultiplier: 1.0,
     passiveDepthRange: [0.8, 1.0],
     moveSpeed: 7.2,
@@ -140,7 +150,7 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
     passiveName: '磁力引力场',
     passiveShort: '常驻被动：磁吸接球判定半径扩大 30%，LT 切削与 RT 暴扣均更稳',
     ultName: '轨道激光·折线脉冲炮',
-    ultShort: '3 倍球宽激光直线穿透，撞侧墙触发 1 次镜面折射；格挡返还 20% 能量',
+    ultShort: '3 倍球宽激光穿透、撞侧墙折射 1 次 / 未精确接中触发高压触电',
     sweetMultiplier: 1.3,
     passiveDepthRange: null,
     moveSpeed: 7.3,
@@ -149,7 +159,7 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
 
 export const CHARACTER_ORDER: CharacterId[] = ['penguin', 'lion', 'mecha'];
 
-// 4 款超频芯片（全视觉物理质变）
+// 4 款超频芯片（支持重复选取持续叠加）
 export interface ChipSpec {
   id: ChipId;
   name: string;
@@ -162,29 +172,29 @@ export const CHIPS: Record<ChipId, ChipSpec> = {
   giant_racket: {
     id: 'giant_racket',
     name: '巨无霸拍',
-    tag: '2.5× 体积',
-    desc: '球拍 3D 模型与接球范围放大 2.5 倍',
+    tag: '可叠加 · +25%范围',
+    desc: '球拍与接球甜区大幅放大（首层 +40%，重复选取每层再 +25% 持续叠加）',
     color: '#22c55e',
   },
   triple_ball: {
     id: 'triple_ball',
     name: '三球齐发',
-    tag: '分裂压迫',
-    desc: '满力击球分裂为 3 颗实体球，漏掉任意 1 颗判丢 1 分并清场',
+    tag: '可叠加 · 多球压迫',
+    desc: 'RT≥80% 分裂为 3 球（叠层增至 4/5 球），漏掉任意 1 颗即判丢分清场',
     color: '#38bdf8',
   },
   trigger_overload: {
     id: 'trigger_overload',
     name: '扳机超载',
-    tag: '重击顿帧',
-    desc: '踩底击球触发 4 帧短顿帧 + 镜头瞬时回弹 + 必带击飞',
+    tag: '可叠加 · 重击顿帧',
+    desc: 'RT≥80% 触发顿帧 + 镜头回弹 + 必带击飞，叠层追加 +10% 球速与 +5 能量',
     color: '#f55b00',
   },
   mega_bomb: {
     id: 'mega_bomb',
     name: '巨型炸弹',
-    tag: '倒计时爆破',
-    desc: '每满 3 拍变身 4s 引信炸弹，落地 2 次/砸中/归零炸飞半场方',
+    tag: '可叠加 · 倒计时爆破',
+    desc: '每满 3 拍变身 4s 引信炸弹，叠层缩短至每 2 拍触发且引信更短',
     color: '#ef4444',
   },
 };
@@ -197,7 +207,7 @@ export interface AiConfig {
   name: string;
   speedRatio: number;
   reactionDelayMs: number;
-  blockUltChance: number;
+  parryUltChance: number;
   mistakeAfterRally: number;
   aimAggressive: boolean;
 }
@@ -208,7 +218,7 @@ export const AI_CONFIGS: Record<AiDifficulty, AiConfig> = {
     name: '新手',
     speedRatio: 0.72,
     reactionDelayMs: 260,
-    blockUltChance: 0.0,
+    parryUltChance: 0.0,
     mistakeAfterRally: 5,
     aimAggressive: false,
   },
@@ -217,7 +227,7 @@ export const AI_CONFIGS: Record<AiDifficulty, AiConfig> = {
     name: '进阶',
     speedRatio: 0.88,
     reactionDelayMs: 150,
-    blockUltChance: 0.4,
+    parryUltChance: 0.35,
     mistakeAfterRally: 14,
     aimAggressive: false,
   },
@@ -226,7 +236,7 @@ export const AI_CONFIGS: Record<AiDifficulty, AiConfig> = {
     name: '超频',
     speedRatio: 1.0,
     reactionDelayMs: 80,
-    blockUltChance: 0.75,
+    parryUltChance: 0.68,
     mistakeAfterRally: 99,
     aimAggressive: true,
   },
@@ -296,9 +306,6 @@ export interface PlayerRuntimeHUD {
   charId: CharacterId;
   score: number;
   energy: number; // 0 ~ 100
-  heat: number; // 0 ~ 3 格过热
-  overheated: boolean;
-  overheatTimer: number;
   chips: ChipId[];
   controlMode: ControlMode;
   motionSensitivity: number;
@@ -342,7 +349,9 @@ export interface GameHUDState {
   firstMatchTipOpacity: number;
   tutorial: TutorialHUDState | null;
   energyPops: EnergyPopItem[];
+  ultCutIn: UltCutInState | null;
   alertDefenderIndex: PlayerIndex | null;
+  alertParryWindow: boolean;
   bulletTimeActive: boolean;
   bombCountdown: number | null;
   chipSelectTimer: number;

@@ -99,20 +99,41 @@ export class AudioEngine {
     }
   }
 
-  public playGoldenSmash(): void {
-    this.tone(360, 110, 0.26, 'sawtooth', 0.26);
-    this.tone(920, 1320, 0.16, 'triangle', 0.2, 0.02);
-    this.noiseBurst(0.16, 0.25, 1800, 0.9);
+  // 极限精准弹反大招：清脆金属拼刀音 + 亮高音泛音
+  public playParrySuccess(): void {
+    this.tone(980, 1520, 0.18, 'triangle', 0.22, 0);
+    this.tone(1480, 2240, 0.22, 'sine', 0.18, 0.02);
+    this.tone(440, 220, 0.16, 'square', 0.14, 0);
+    this.noiseBurst(0.14, 0.22, 3400, 2.4);
   }
 
-  public playBlock(overheated = false): void {
-    this.tone(680, 320, 0.16, 'square', 0.15);
-    this.tone(1140, 620, 0.12, 'triangle', 0.16);
-    this.noiseBurst(0.12, 0.18, 2800, 2.5);
-    if (overheated) {
-      this.tone(240, 130, 0.45, 'sawtooth', 0.18, 0.08);
-      this.noiseBurst(0.45, 0.18, 900, 0.7, 0.06);
+  // 出拍过早 / 时机偏差提示音
+  public playParryFail(): void {
+    this.tone(240, 110, 0.14, 'sawtooth', 0.16);
+    this.noiseBurst(0.1, 0.14, 720, 0.9);
+  }
+
+  // 每次涨能轻量清脆滴音
+  public playEnergyGain(big = false): void {
+    if (big) {
+      this.tone(740, 1120, 0.08, 'sine', 0.075, 0.02);
+      this.tone(1120, 1480, 0.09, 'triangle', 0.06, 0.06);
+    } else {
+      this.tone(620, 860, 0.07, 'sine', 0.055, 0.02);
     }
+  }
+
+  // 能量满 100% 必杀就绪三连和弦
+  public playUltReady(): void {
+    this.tone(587.3, 587.3, 0.12, 'triangle', 0.14, 0);
+    this.tone(880, 880, 0.14, 'triangle', 0.15, 0.06);
+    this.tone(1174.6, 1320, 0.24, 'sine', 0.16, 0.12);
+  }
+
+  // 自由练习场 / 选人切换角色轻快音
+  public playCharSwitch(): void {
+    this.tone(520, 780, 0.07, 'triangle', 0.11, 0);
+    this.tone(780, 1040, 0.09, 'sine', 0.09, 0.05);
   }
 
   public playBounce(isIce = false): void {
@@ -149,7 +170,6 @@ export class AudioEngine {
   public playWallSlap(): void {
     this.tone(260, 65, 0.2, 'square', 0.24);
     this.noiseBurst(0.16, 0.25, 1100, 1.0);
-    // 卡通金星叮咚音
     this.tone(1320, 1480, 0.12, 'sine', 0.09, 0.14);
     this.tone(1660, 1980, 0.14, 'sine', 0.09, 0.25);
   }
@@ -180,8 +200,9 @@ export class AudioEngine {
   }
 
   public playUltStart(): void {
-    this.tone(260, 520, 0.22, 'triangle', 0.16);
-    this.tone(520, 1040, 0.28, 'sine', 0.18, 0.08);
+    this.tone(220, 560, 0.26, 'sawtooth', 0.18);
+    this.tone(520, 1280, 0.34, 'sine', 0.2, 0.06);
+    this.noiseBurst(0.24, 0.14, 1800, 1.4, 0.04);
   }
 
   public playScore(isP1: boolean): void {

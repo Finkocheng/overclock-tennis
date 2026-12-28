@@ -113,7 +113,7 @@ export class SceneManager {
   private particlePool: Particle[] = [];
   private particleGeo = new THREE.SphereGeometry(0.08, 6, 6);
 
-  // 程序化贴花缓存纹理（初始化生成一次）
+  // 程序化贴花缓存纹理
   private iceDecalTex!: THREE.CanvasTexture;
   private craterDecalTex!: THREE.CanvasTexture;
 
@@ -126,13 +126,11 @@ export class SceneManager {
   private slashEffects: SlashVfx[] = [];
   private shockwaves: ShockwaveVfx[] = [];
 
-  // 瞄准辅助与预警圈（RS 横向发光轨道 + 滑动靶标 + 脚下引导连线）
+  // 极简高显眼地面落点光标（无轨道线、无脚下连线） + 预警圈
   private aimMarkers: [THREE.Group, THREE.Group];
-  private aimTracks: [THREE.Group, THREE.Group];
-  private aimBeams: [THREE.Mesh, THREE.Mesh];
   private meteorWarnMesh!: THREE.Mesh;
   private meteorWarnRing!: THREE.Mesh;
-  private goldenSmashMesh!: THREE.Mesh;
+  private tutorialTargetMesh!: THREE.Mesh;
 
   private elapsed = 0;
 
@@ -154,7 +152,6 @@ export class SceneManager {
     this.scene.background = new THREE.Color(0x132238);
     this.scene.fog = new THREE.FogExp2(0x132238, 0.011);
 
-    // 明亮潮玩 PBR 环境光（RoomEnvironment IBL）
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
@@ -168,16 +165,7 @@ export class SceneManager {
     this.initParticlePool(220);
 
     this.aimMarkers = [this.createAimMarker(0x00d4ff), this.createAimMarker(0xf55b00)];
-    this.aimTracks = [this.createAimTrack(0x00d4ff, -6.2), this.createAimTrack(0xf55b00, 6.2)];
-    this.aimBeams = [this.createAimBeam(0x00d4ff), this.createAimBeam(0xf55b00)];
-    this.scene.add(
-      this.aimMarkers[0],
-      this.aimMarkers[1],
-      this.aimTracks[0],
-      this.aimTracks[1],
-      this.aimBeams[0],
-      this.aimBeams[1],
-    );
+    this.scene.add(this.aimMarkers[0], this.aimMarkers[1]);
 
     this.buildIndicators();
     this.initPostProcessing();
@@ -222,7 +210,6 @@ export class SceneManager {
 
     ctx.clearRect(0, 0, size, size);
 
-    // 不规则结晶冰盘剪裁与底色渐变
     ctx.save();
     ctx.beginPath();
     const lobes = 22;
@@ -246,14 +233,12 @@ export class SceneManager {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // 亮白霜冻高光外缘
     ctx.strokeStyle = 'rgba(240, 249, 255, 0.95)';
     ctx.lineWidth = 7;
     ctx.stroke();
 
     ctx.clip();
 
-    // 放射状冰裂纹与二级分叉
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
     ctx.lineCap = 'round';
     for (let i = 0; i < 11; i++) {
@@ -265,7 +250,7 @@ export class SceneManager {
       ctx.moveTo(rx, ry);
       let angle = baseAngle;
       for (let seg = 1; seg <= 4; seg++) {
-        angle += ((i % 2 === 0 ? 1 : -1) * 0.14 * (seg % 2 === 0 ? -1 : 1));
+        angle += (i % 2 === 0 ? 1 : -1) * 0.14 * (seg % 2 === 0 ? -1 : 1);
         const len = maxR * (0.2 + (seg === 4 ? 0.24 : 0.2));
         rx += Math.cos(angle) * len;
         ry += Math.sin(angle) * len;
@@ -281,7 +266,6 @@ export class SceneManager {
       ctx.stroke();
     }
 
-    // 内部浅青反光切面
     ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
     ctx.beginPath();
     ctx.ellipse(cx - 56, cy - 58, 72, 26, -0.55, 0, Math.PI * 2);
@@ -305,7 +289,6 @@ export class SceneManager {
 
     ctx.clearRect(0, 0, size, size);
 
-    // 焦黑烟熏渐变底盘
     const soot = ctx.createRadialGradient(cx, cy, 24, cx, cy, maxR);
     soot.addColorStop(0, 'rgba(15, 10, 8, 0.98)');
     soot.addColorStop(0.42, 'rgba(28, 22, 20, 0.94)');
@@ -316,7 +299,6 @@ export class SceneManager {
     ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
     ctx.fill();
 
-    // 中心熔岩暗红发光层
     const core = ctx.createRadialGradient(cx, cy, 4, cx, cy, maxR * 0.56);
     core.addColorStop(0, 'rgba(251, 146, 60, 0.92)');
     core.addColorStop(0.35, 'rgba(234, 88, 12, 0.55)');
@@ -327,7 +309,6 @@ export class SceneManager {
     ctx.arc(cx, cy, maxR * 0.56, 0, Math.PI * 2);
     ctx.fill();
 
-    // 焦黑辐射撕裂裂纹 + 内部余烬亮缝
     for (let i = 0; i < 14; i++) {
       const baseA = (i / 14) * Math.PI * 2 + 0.15;
       const pts: Array<[number, number]> = [[cx, cy]];
@@ -342,7 +323,6 @@ export class SceneManager {
         pts.push([px, py]);
       }
 
-      // 外层粗黑裂缝
       ctx.strokeStyle = 'rgba(10, 8, 7, 0.95)';
       ctx.lineWidth = 7;
       ctx.lineCap = 'round';
@@ -351,7 +331,6 @@ export class SceneManager {
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
 
-      // 内层炙热橘红裂隙
       ctx.strokeStyle = i % 2 === 0 ? 'rgba(249, 115, 22, 0.85)' : 'rgba(250, 204, 21, 0.72)';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -360,7 +339,6 @@ export class SceneManager {
       ctx.stroke();
     }
 
-    // 散落余烬火星点
     for (let i = 0; i < 32; i++) {
       const a = (i / 32) * Math.PI * 2 + (i % 5) * 0.21;
       const d = maxR * (0.16 + ((i * 37) % 68) / 100);
@@ -661,11 +639,10 @@ export class SceneManager {
       }
     }
 
-    // 8 层 InstancedMesh 潮玩小人（躯干 + 肤色圆头 + 发帽 + 帽檐 + 双眼 + 双臂 + 应援棒）
     const jerseyPalette = [0xf55b00, 0x00d4ff, 0x38bdf8, 0xfacc15, 0x34d399, 0xf472b6, 0xf1f5f9, 0x334155];
     const skinPalette = [0xffdfc4, 0xf5c7a1, 0xe6b289];
     const hairPalette = [0x1e293b, 0x451a03, 0x0f172a, 0xf55b00, 0x0284c7, 0xcbd5e1];
-    const stickPalette = [0xff7a00, 0xfef08a]; // 右侧墨将橙、左侧亮荧光黄，远景同样醒目
+    const stickPalette = [0xff7a00, 0xfef08a];
 
     const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.56, metalness: 0.04, envMapIntensity: 0.3 });
     const skinMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.0, envMapIntensity: 0.25 });
@@ -694,13 +671,13 @@ export class SceneManager {
         for (let row = 0; row < 16; row++) {
           if (idx >= this.crowdCount) break;
           const x = side * (9.2 + tier * 1.35) + (Math.random() - 0.5) * 0.22;
-          const yBase = 0.9 + tier * 0.9; // 台阶顶面基准
+          const yBase = 0.9 + tier * 0.9;
           const z = -10.5 + row * 1.4 + (Math.random() - 0.5) * 0.25;
           this.crowdBasePos.push(new THREE.Vector3(x, yBase, z));
           this.crowdPhases.push(Math.random() * Math.PI * 2);
           this.crowdScales.push(0.92 + Math.random() * 0.18);
-          this.crowdHasCap.push((idx * 7 + tier) % 5 < 2); // 约 40% 戴棒球帽
-          this.crowdHasStick.push((idx + tier + row) % 2 === 0); // 约 50% 观众持应援棒拉满氛围
+          this.crowdHasCap.push((idx * 7 + tier) % 5 < 2);
+          this.crowdHasStick.push((idx + tier + row) % 2 === 0);
 
           col.setHex(jerseyPalette[(idx + tier * 3) % jerseyPalette.length]);
           this.crowdTorsoMesh.setColorAt(idx, col);
@@ -715,7 +692,7 @@ export class SceneManager {
           this.crowdHairMesh.setColorAt(idx, col);
           this.crowdVisorMesh.setColorAt(idx, col);
 
-          col.setHex(stickPalette[side === -1 ? 1 : 0]); // 左侧青棒、右侧墨将橙棒呼应球场灯带
+          col.setHex(stickPalette[side === -1 ? 1 : 0]);
           this.crowdStickMesh.setColorAt(idx, col);
           idx++;
         }
@@ -750,17 +727,15 @@ export class SceneManager {
       const bp = this.crowdBasePos[i];
       const phase = this.crowdPhases[i];
       const sc = this.crowdScales[i];
-      const yaw = bp.x < 0 ? Math.PI / 2 : -Math.PI / 2; // +Z 严格面向球场中心
+      const yaw = bp.x < 0 ? Math.PI / 2 : -Math.PI / 2;
       const bounce = Math.abs(Math.sin(this.elapsed * bounceFreq + phase)) * bounceAmp;
 
-      // 观众局部原点位于脚/座基准面
       this._cPos.set(bp.x, bp.y + bounce, bp.z);
       this._cEuler.set(0, yaw, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cScale.set(sc, sc, sc);
       this._cBaseMat.compose(this._cPos, this._cQuat, this._cScale);
 
-      // 1. 运动上衣躯干
       this._cPos.set(0, 0.24, 0);
       this._cEuler.set(0, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
@@ -769,13 +744,11 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdTorsoMesh.setMatrixAt(i, this._cFinalMat);
 
-      // 2. 暖肤色圆头
       this._cPos.set(0, 0.64, 0.01);
       this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdHeadMesh.setMatrixAt(i, this._cFinalMat);
 
-      // 3. 发型 / 运动帽顶（微向后倾露出双眼）
       this._cPos.set(0, 0.655, -0.015);
       this._cEuler.set(-0.24, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
@@ -783,7 +756,6 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdHairMesh.setMatrixAt(i, this._cFinalMat);
 
-      // 4. 棒球帽檐（约 40% 观众）
       if (this.crowdHasCap[i]) {
         this._cPos.set(0, 0.72, 0.19);
         this._cEuler.set(0.08, 0, 0);
@@ -797,7 +769,6 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdVisorMesh.setMatrixAt(i, this._cFinalMat);
 
-      // 5. 朝向球场的双眼（略放大前推，俯视角清晰可读）
       this._cEuler.set(0, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cScale.set(1, 1, 1);
@@ -811,10 +782,9 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdEyeMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
 
-      // 6. 左右挥舞手臂
       const wave = Math.sin(this.elapsed * (cheer ? 14 : 3.2) + phase);
       const armRaiseL = cheer ? 2.45 + wave * 0.35 : 0.25 + wave * 0.16;
-      const armRaiseR = cheer ? 2.45 - wave * 0.35 : (this.crowdHasStick[i] ? 1.85 + wave * 0.5 : 0.25 - wave * 0.16);
+      const armRaiseR = cheer ? 2.45 - wave * 0.35 : this.crowdHasStick[i] ? 1.85 + wave * 0.5 : 0.25 - wave * 0.16;
 
       const lx = -0.24 - Math.sin(armRaiseL) * 0.08;
       const ly = 0.36 + (cheer ? 0.16 : 0.0) - Math.cos(armRaiseL) * 0.08;
@@ -834,7 +804,6 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdArmRMesh.setMatrixAt(i, this._cFinalMat);
 
-      // 7. 墨将橙 / 青色应援棒（加粗加长高举挥动）
       if (this.crowdHasStick[i]) {
         const sx = rx + Math.sin(armRaiseR) * 0.2;
         const sy = ry - Math.cos(armRaiseR) * 0.2 + 0.18;
@@ -861,106 +830,94 @@ export class SceneManager {
     this.crowdStickMesh.instanceMatrix.needsUpdate = true;
   }
 
-  private createAimTrack(colorHex: number, zPos: number): THREE.Group {
+  // 高辨识度 3D 地面落点光标（无连线、深色底描边抗大冰面发白 + 旋转分段外环 + 亮白准星核）
+  private createAimMarker(colorHex: number): THREE.Group {
     const g = new THREE.Group();
-    const trackW = COURT_W - 0.8;
-    const bar = new THREE.Mesh(
-      new THREE.PlaneGeometry(trackW, 0.26),
+
+    // 深色外描边底环（铺满大冰面时依然清晰跳脱）
+    const darkBacking = new THREE.Mesh(
+      new THREE.RingGeometry(0.46, 1.08, 36),
       new THREE.MeshBasicMaterial({
-        color: colorHex,
+        color: 0x050d1a,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.72,
         depthWrite: false,
       }),
     );
-    bar.rotation.x = -Math.PI / 2;
-    bar.position.set(0, 0.068, zPos);
-    bar.renderOrder = 6;
-    g.add(bar);
+    darkBacking.rotation.x = -Math.PI / 2;
+    darkBacking.position.y = 0.072;
+    darkBacking.renderOrder = 6;
+    g.add(darkBacking);
 
-    for (const sx of [-1, 1]) {
-      const cap = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.18, 0.86),
-        new THREE.MeshBasicMaterial({
-          color: colorHex,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.9,
-          depthWrite: false,
-        }),
-      );
-      cap.rotation.x = -Math.PI / 2;
-      cap.position.set(sx * trackW * 0.5, 0.07, zPos);
-      cap.renderOrder = 6;
-      g.add(cap);
-    }
-    g.visible = false;
-    return g;
-  }
-
-  private createAimBeam(colorHex: number): THREE.Mesh {
-    const geo = new THREE.PlaneGeometry(0.26, 1);
-    const mat = new THREE.MeshBasicMaterial({
+    // 旋转分段发光外环
+    const spinRing = new THREE.Group();
+    spinRing.name = 'cursor_spin';
+    const segMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.98,
       depthWrite: false,
     });
-    const m = new THREE.Mesh(geo, mat);
-    m.rotation.x = -Math.PI / 2;
-    m.position.y = 0.064;
-    m.renderOrder = 5;
-    m.visible = false;
-    return m;
-  }
+    for (let i = 0; i < 4; i++) {
+      const seg = new THREE.Mesh(new THREE.RingGeometry(0.72, 0.96, 16, 1, i * Math.PI * 0.5 + 0.14, Math.PI * 0.36), segMat);
+      seg.rotation.x = -Math.PI / 2;
+      seg.position.y = 0.076;
+      seg.renderOrder = 7;
+      spinRing.add(seg);
+    }
+    g.add(spinRing);
 
-  private createAimMarker(colorHex: number): THREE.Group {
-    const g = new THREE.Group();
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.66, 0.94, 32),
+    // 亮白内环 + 中心光核
+    const innerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.44, 28),
       new THREE.MeshBasicMaterial({
-        color: colorHex,
+        color: 0xffffff,
         side: THREE.DoubleSide,
         transparent: true,
         opacity: 0.96,
         depthWrite: false,
       }),
     );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.074;
-    ring.renderOrder = 7;
-    g.add(ring);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = 0.078;
+    innerRing.renderOrder = 8;
+    g.add(innerRing);
 
-    const dot = new THREE.Mesh(
-      new THREE.CircleGeometry(0.24, 16),
+    const centerDot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.18, 18),
       new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+        color: colorHex,
         side: THREE.DoubleSide,
         transparent: true,
         opacity: 0.98,
         depthWrite: false,
       }),
     );
-    dot.rotation.x = -Math.PI / 2;
-    dot.position.y = 0.078;
-    dot.renderOrder = 7;
-    g.add(dot);
+    centerDot.rotation.x = -Math.PI / 2;
+    centerDot.position.y = 0.08;
+    centerDot.renderOrder = 8;
+    g.add(centerDot);
 
+    // 四向亮白十字刻度
+    const tickMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
     for (const [w, h, ox, oz] of [
-      [0.4, 0.08, -1.08, 0],
-      [0.4, 0.08, 1.08, 0],
-      [0.08, 0.4, 0, -1.08],
-      [0.08, 0.4, 0, 1.08],
+      [0.44, 0.09, -1.12, 0],
+      [0.44, 0.09, 1.12, 0],
+      [0.09, 0.44, 0, -1.12],
+      [0.09, 0.44, 0, 1.12],
     ]) {
-      const tick = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, h),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false }),
-      );
+      const tick = new THREE.Mesh(new THREE.PlaneGeometry(w, h), tickMat);
       tick.rotation.x = -Math.PI / 2;
-      tick.position.set(ox, 0.076, oz);
-      tick.renderOrder = 7;
+      tick.position.set(ox, 0.079, oz);
+      tick.renderOrder = 8;
       g.add(tick);
     }
 
@@ -987,14 +944,15 @@ export class SceneManager {
     this.meteorWarnRing.visible = false;
     this.scene.add(this.meteorWarnRing);
 
-    this.goldenSmashMesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, 1.35, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
+    // 教学走位目标引导圈
+    this.tutorialTargetMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1.32, 32),
+      new THREE.MeshBasicMaterial({ color: 0x00d4ff, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
     );
-    this.goldenSmashMesh.rotation.x = -Math.PI / 2;
-    this.goldenSmashMesh.position.y = 0.06;
-    this.goldenSmashMesh.visible = false;
-    this.scene.add(this.goldenSmashMesh);
+    this.tutorialTargetMesh.rotation.x = -Math.PI / 2;
+    this.tutorialTargetMesh.position.y = 0.06;
+    this.tutorialTargetMesh.visible = false;
+    this.scene.add(this.tutorialTargetMesh);
   }
 
   private initParticlePool(count: number): void {
@@ -1024,7 +982,6 @@ export class SceneManager {
         samples: 0,
       });
       this.composer = new EffectComposer(this.renderer, rt);
-      // 半分辨率 Bloom 降采样，双相机分屏仅运行 1 次（高阈值 1.15 / 强度 0.24 防球场雾化）
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(this.width * 0.5)), Math.max(1, Math.floor(this.height * 0.5))),
         0.24,
@@ -1060,7 +1017,6 @@ export class SceneManager {
     cam1: THREE.PerspectiveCamera,
     cam2: THREE.PerspectiveCamera,
   ): void {
-    // 单帧只更新 1 次主光 ShadowMap，双相机共享阴影
     this.renderer.shadowMap.needsUpdate = true;
 
     const target = this.useComposer && this.composer ? this.composer.readBuffer : null;
@@ -1091,7 +1047,6 @@ export class SceneManager {
       const rtHalfW = Math.floor(rtW / 2);
       const rtRightW = rtW - rtHalfW;
 
-      // 先全幅清空目标缓冲，防止残留
       if (target) {
         target.viewport.set(0, 0, rtW, rtH);
         target.scissor.set(0, 0, rtW, rtH);
@@ -1101,7 +1056,6 @@ export class SceneManager {
       this.renderer.setScissorTest(false);
       this.renderer.clear(true, true, true);
 
-      // 左半屏 P1（同步写入 target.viewport/scissor，防 shadowMap.render() 还原覆盖）
       cam1.aspect = halfW / this.height;
       cam1.updateProjectionMatrix();
       if (target) {
@@ -1116,7 +1070,6 @@ export class SceneManager {
       }
       this.renderer.render(this.scene, cam1);
 
-      // 右半屏 P2（复用同帧 ShadowMap）
       this.renderer.shadowMap.needsUpdate = false;
       cam2.aspect = rightW / this.height;
       cam2.updateProjectionMatrix();
@@ -1131,12 +1084,10 @@ export class SceneManager {
         this.renderer.setScissorTest(true);
       }
       this.renderer.clear(true, true, true);
-      // 2P 分屏 cam2 位于 -16.4，临时隐藏 -14.8 处悬浮 LED 大屏避免背面遮挡镜头
       this.ledGroup.visible = false;
       this.renderer.render(this.scene, cam2);
       this.ledGroup.visible = true;
 
-      // 双相机渲染完立刻复位 viewport / scissor / scissorTest，避免污染后处理 Pass
       if (target) {
         target.viewport.set(0, 0, rtW, rtH);
         target.scissor.set(0, 0, rtW, rtH);
@@ -1216,30 +1167,15 @@ export class SceneManager {
     this.crowdCheerTimer = Math.max(this.crowdCheerTimer, duration);
   }
 
-  public setAimMarker(idx: 0 | 1, visible: boolean, x = 0, z = 0, playerX?: number, playerZ?: number): void {
+  public setAimMarker(idx: 0 | 1, visible: boolean, x = 0, z = 0): void {
     const m = this.aimMarkers[idx];
-    const track = this.aimTracks[idx];
-    const beam = this.aimBeams[idx];
     m.visible = visible;
-    track.visible = visible;
     if (visible) {
       m.position.set(x, 0, z);
-      const pulse = 1 + Math.sin(this.elapsed * 7) * 0.08;
+      const pulse = 1 + Math.sin(this.elapsed * 7.5) * 0.07;
       m.scale.set(pulse, 1, pulse);
-
-      if (playerX !== undefined && playerZ !== undefined) {
-        const dx = x - playerX;
-        const dz = z - playerZ;
-        const len = Math.max(0.2, Math.hypot(dx, dz));
-        beam.visible = true;
-        beam.position.set((playerX + x) * 0.5, 0.064, (playerZ + z) * 0.5);
-        beam.scale.set(1, len, 1);
-        beam.rotation.set(-Math.PI / 2, 0, -Math.atan2(dx, -dz));
-      } else {
-        beam.visible = false;
-      }
-    } else {
-      beam.visible = false;
+      const spin = m.getObjectByName('cursor_spin');
+      if (spin) spin.rotation.y = this.elapsed * (idx === 0 ? 1.8 : -1.8);
     }
   }
 
@@ -1254,12 +1190,12 @@ export class SceneManager {
     }
   }
 
-  public setGoldenSmashZone(visible: boolean, x = 0, z = 0): void {
-    this.goldenSmashMesh.visible = visible;
+  public setTutorialTargetZone(visible: boolean, x = 0, z = 0): void {
+    this.tutorialTargetMesh.visible = visible;
     if (visible) {
-      this.goldenSmashMesh.position.set(x, 0.06, z);
-      const pulse = 1 + Math.sin(this.elapsed * 12) * 0.14;
-      this.goldenSmashMesh.scale.set(pulse, 1, pulse);
+      this.tutorialTargetMesh.position.set(x, 0.06, z);
+      const pulse = 1 + Math.sin(this.elapsed * 10) * 0.12;
+      this.tutorialTargetMesh.scale.set(pulse, 1, pulse);
     }
   }
 
@@ -1296,7 +1232,6 @@ export class SceneManager {
     }
   }
 
-  // 持续过热黑烟 / 陨石余烬上升膨胀粒子
   public spawnSmoke(pos: THREE.Vector3, count = 2, colorHex = 0x18181b, scale = 1.45): void {
     let spawned = 0;
     for (const p of this.particlePool) {
@@ -1304,7 +1239,7 @@ export class SceneManager {
       p.active = true;
       p.life = 0;
       p.maxLife = 0.45 + Math.random() * 0.35;
-      p.gravity = 1.4; // 轻微上升浮力
+      p.gravity = 1.4;
       p.scale0 = scale * (0.8 + Math.random() * 0.45);
       p.expand = true;
       p.baseOpacity = 0.78;
@@ -1324,7 +1259,6 @@ export class SceneManager {
     }
   }
 
-  // 挥拍瞬间拍面轨迹半透明弧光斩痕
   public spawnSwingSlash(
     pos: THREE.Vector3,
     facingSign: 1 | -1,
@@ -1344,7 +1278,6 @@ export class SceneManager {
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(pos.x, Math.max(0.85, pos.y), pos.z + (facingSign === 1 ? -0.35 : 0.35));
-    // 让弧光横劈过拍面，并略带挥拍倾角
     mesh.rotation.x = -Math.PI * 0.5 + (side === 'dual' ? 0.45 : side === 'left' ? -0.28 : 0.28);
     mesh.rotation.z = (facingSign === 1 ? Math.PI * 0.5 : -Math.PI * 0.5) + (side === 'left' ? 0.55 : -0.55);
     this.scene.add(mesh);
@@ -1358,7 +1291,6 @@ export class SceneManager {
     });
   }
 
-  // 双层扩散冲击波环（重扣 / 拼刀格挡 / 砸中本体 / 陨石落地）
   public spawnShockwave(
     pos: THREE.Vector3,
     colorHex: number,
@@ -1408,7 +1340,6 @@ export class SceneManager {
   }
 
   public addIceZone(x: number, z: number, radius: number, ownerIndex: 0 | 1, ttl: number, isGiant: boolean): void {
-    // 常规冰面最多同时存在 2 块
     if (!isGiant) {
       const normals = this.iceZones.filter((iz) => !iz.isGiant);
       if (normals.length >= 2) {
@@ -1544,7 +1475,7 @@ export class SceneManager {
     this.shockwaves = [];
     this.meteorWarnMesh.visible = false;
     this.meteorWarnRing.visible = false;
-    this.goldenSmashMesh.visible = false;
+    this.tutorialTargetMesh.visible = false;
   }
 
   public isPointOnIce(x: number, z: number): boolean {
@@ -1559,13 +1490,11 @@ export class SceneManager {
   public update(dt: number): void {
     this.elapsed += dt;
 
-    // 霓虹灯条呼吸
     const glow = 1.45 + Math.sin(this.elapsed * 2.8) * 0.35;
     for (const mat of this.neonStrips) {
       mat.emissiveIntensity = glow;
     }
 
-    // 球网受击波浪晃动
     if (this.netRippleAmp > 0.005) {
       this.netRippleTime += dt;
       this.netRippleAmp *= Math.max(0, 1 - dt * 4.5);
@@ -1580,10 +1509,8 @@ export class SceneManager {
       pos.needsUpdate = true;
     }
 
-    // 观众席律动 / 得分欢呼
     this.updateCrowdPose(dt);
 
-    // 更新粒子池
     for (const p of this.particlePool) {
       if (!p.active) continue;
       p.life += dt;
@@ -1601,7 +1528,6 @@ export class SceneManager {
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = t * p.baseOpacity;
     }
 
-    // 更新挥拍弧光斩痕
     for (let i = this.slashEffects.length - 1; i >= 0; i--) {
       const sl = this.slashEffects[i];
       sl.life += dt;
@@ -1618,7 +1544,6 @@ export class SceneManager {
       }
     }
 
-    // 更新双层冲击波环
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.life += dt;
@@ -1641,7 +1566,6 @@ export class SceneManager {
       }
     }
 
-    // 更新冰面 / 陨石坑（带余烬火星）/ 刹车痕 / 激光残影
     for (let i = this.iceZones.length - 1; i >= 0; i--) {
       const iz = this.iceZones[i];
       iz.ttl -= dt;

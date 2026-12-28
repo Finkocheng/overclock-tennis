@@ -18,6 +18,8 @@ export class AiController {
   private cachedTargetZ = -6.8;
   private mistakeBiasX = 0;
   private lastRallySeen = -1;
+  private lastUltBallId = -1;
+  private willParryCurrentUlt = false;
 
   public reset(): void {
     this.reactionTimer = 0;
@@ -25,6 +27,8 @@ export class AiController {
     this.cachedTargetZ = -6.8;
     this.mistakeBiasX = 0;
     this.lastRallySeen = -1;
+    this.lastUltBallId = -1;
+    this.willParryCurrentUlt = false;
   }
 
   public update(
@@ -36,10 +40,8 @@ export class AiController {
     balls: TennisBall[],
     rallyCount: number,
     ultReady: boolean,
-    overheated: boolean,
     sweetRadius: number,
     isAiServing: boolean,
-    goldenZone: { active: boolean; x: number; z: number } | null,
   ): AiCommand {
     const cfg = AI_CONFIGS[difficulty];
     const maxStepSpeed = aiSpeed * cfg.speedRatio;
@@ -76,7 +78,7 @@ export class AiController {
         const tx = targetBall.linearMode ? targetBall.position.x : targetBall.targetPos.x;
         const tz = targetBall.linearMode ? -7.2 : Math.min(-2.1, Math.max(-(HALF_L - 0.8), targetBall.targetPos.z));
         this.cachedTargetX = Math.max(-(HALF_W - 0.4), Math.min(HALF_W - 0.4, tx + this.mistakeBiasX));
-        this.cachedTargetZ = goldenZone?.active && goldenZone.z < 0 ? goldenZone.z : tz;
+        this.cachedTargetZ = tz;
       } else {
         this.cachedTargetX = 0;
         this.cachedTargetZ = -6.8;
@@ -97,24 +99,33 @@ export class AiController {
     let swing: AiCommand['swing'] = null;
     if (targetBall && targetBall.hitCooldown <= 0 && targetBall.position.z < 0.25) {
       const bd = Math.hypot(targetBall.position.x - aiX, targetBall.position.z - aiZ);
-      const isUlt =
-        targetBall.special === 'ice_ult' ||
-        targetBall.special === 'meteor_ult' ||
-        targetBall.special === 'laser_ult';
+      const isUlt = targetBall.isUltimate();
 
-      if (bd <= sweetRadius + (isUlt ? 0.35 : 0.1) && targetBall.position.y < 3.4) {
-        if (isUlt && !overheated && Math.random() < cfg.blockUltChance) {
-          swing = { side: 'dual', depth: 1.0 };
-        } else if (ultReady && difficulty !== 'novice' && Math.random() < (difficulty === 'overclock' ? 0.55 : 0.25)) {
+      if (isUlt) {
+        // 每颗必杀球仅判定一次是否成功精准弹反，失败则真实吃到冰冻/拍墙/触电
+        if (targetBall.id !== this.lastUltBallId) {
+          this.lastUltBallId = targetBall.id;
+          this.willParryCurrentUlt = Math.random() < cfg.parryUltChance;
+        }
+        if (this.willParryCurrentUlt && targetBall.position.z < -2.2) {
+          const speed = targetBall.getApproachSpeed();
+          const tta = bd / Math.max(8, speed);
+          if (tta <= 0.19 && bd <= Math.max(2.3, speed * 0.21)) {
+            swing = { side: 'right', depth: 0.92 };
+          }
+        }
+      } else if (bd <= sweetRadius + 0.1 && targetBall.position.y < 3.4) {
+        if (ultReady && difficulty !== 'novice' && Math.random() < (difficulty === 'overclock' ? 0.55 : 0.28)) {
           swing = { side: 'dual', depth: 1.0 };
         } else {
-          const side: SwingSide = targetBall.position.x < aiX ? 'left' : 'right';
+          const useSlice = Math.random() < 0.35;
+          const side: SwingSide = useSlice ? 'left' : 'right';
           const depth =
             difficulty === 'novice'
               ? 0.38 + Math.random() * 0.28
               : difficulty === 'pro'
                 ? 0.52 + Math.random() * 0.42
-                : 0.72 + Math.random() * 0.28;
+                : 0.76 + Math.random() * 0.24;
           swing = { side, depth };
         }
       }
@@ -123,7 +134,7 @@ export class AiController {
     const aimX = cfg.aimAggressive
       ? (Math.random() > 0.5 ? 1 : -1) * (2.6 + Math.random() * 2.2)
       : (Math.random() - 0.5) * (HALF_W * 1.4 - SAFE_MARGIN);
-    const aimZ = 5.4 + Math.random() * 3.1;
+    const aimZ = 2.8 + Math.random() * 6.0;
 
     return { moveX, moveZ, aimX, aimZ, swing };
   }
