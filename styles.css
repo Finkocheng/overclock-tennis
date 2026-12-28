@@ -531,6 +531,162 @@ input {
   z-index: 1;
 }
 
+/* 第一视角必杀特写电影级遮幅与速度光晕 */
+.ult-fpv-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 0.14s linear;
+}
+
+.ult-fpv-overlay.half-left {
+  right: 50%;
+}
+
+.ult-fpv-overlay.half-right {
+  left: 50%;
+}
+
+.fpv-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9%;
+  background: linear-gradient(180deg, rgba(2, 6, 15, 0.94), rgba(2, 6, 15, 0.72));
+}
+
+.fpv-bar.top {
+  top: 0;
+  border-bottom: 2px solid var(--fpv-accent, #00d4ff);
+}
+
+.fpv-bar.bottom {
+  bottom: 0;
+  border-top: 2px solid var(--fpv-accent, #00d4ff);
+}
+
+.fpv-speedlines {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 0) 42%,
+    rgba(0, 212, 255, 0.14) 76%,
+    rgba(2, 8, 22, 0.62) 100%
+  );
+  animation: fpvPulse 0.28s ease-in-out infinite alternate;
+}
+
+.ult-fpv-overlay.phase-release .fpv-speedlines {
+  box-shadow: inset 0 0 80px var(--fpv-accent, #facc15);
+}
+
+@keyframes fpvPulse {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.fpv-badge {
+  position: absolute;
+  bottom: 11.5%;
+  left: 50%;
+  transform: translateX(-50%) skewX(-8deg);
+  background: rgba(6, 14, 28, 0.88);
+  border: 2px solid var(--fpv-accent, #00d4ff);
+  border-radius: 12px;
+  padding: 8px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+
+.fpv-badge span {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: var(--fpv-accent, #00d4ff);
+}
+
+.fpv-badge strong {
+  font-size: clamp(20px, 2.4vw, 28px);
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+}
+
+.fpv-badge small {
+  font-size: 11px;
+  color: #cbd5e1;
+  font-weight: 700;
+}
+
+/* 负面效果屏幕边缘反馈（冰冻 / 灼烧 / 感电） */
+.debuff-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 130px;
+  pointer-events: none;
+}
+
+.debuff-vignette.half-left {
+  right: 50%;
+}
+
+.debuff-vignette.half-right {
+  left: 50%;
+}
+
+.debuff-vignette span {
+  font-size: 15px;
+  font-weight: 900;
+  padding: 6px 18px;
+  border-radius: 999px;
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+
+.debuff-vignette.debuff-frozen {
+  box-shadow: inset 0 0 85px rgba(56, 189, 248, 0.72), inset 0 0 18px rgba(224, 242, 254, 0.85);
+}
+
+.debuff-vignette.debuff-frozen span {
+  background: rgba(8, 145, 178, 0.92);
+  border: 1.5px solid #bae6fd;
+}
+
+.debuff-vignette.debuff-burn {
+  box-shadow: inset 0 0 85px rgba(245, 91, 0, 0.72), inset 0 0 18px rgba(254, 215, 170, 0.8);
+}
+
+.debuff-vignette.debuff-burn span {
+  background: rgba(194, 65, 12, 0.92);
+  border: 1.5px solid #fed7aa;
+}
+
+.debuff-vignette.debuff-shock {
+  box-shadow: inset 0 0 85px rgba(0, 212, 255, 0.75), inset 0 0 18px rgba(255, 255, 255, 0.85);
+}
+
+.debuff-vignette.debuff-shock span {
+  background: rgba(3, 105, 161, 0.92);
+  border: 1.5px solid #a5f3fc;
+}
+
+/* 极窄窗口精确反制预警边框与时序条 */
 .ult-alert {
   position: absolute;
   inset: 0;
@@ -539,7 +695,8 @@ input {
   align-items: flex-start;
   justify-content: center;
   padding-top: 84px;
-  animation: pulseAlert 0.45s infinite alternate;
+  z-index: 4;
+  animation: pulseAlert 0.35s infinite alternate;
 }
 
 .ult-alert.half-left {
@@ -550,13 +707,64 @@ input {
   left: 50%;
 }
 
-.ult-alert span {
-  background: #ef4444;
-  color: #fff;
-  font-weight: 800;
-  font-size: 18px;
+.ult-alert.is-perfect {
+  border-color: #facc15;
+  box-shadow: inset 0 0 60px rgba(250, 204, 21, 0.48);
+  animation: none;
+}
+
+.parry-alert-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: rgba(12, 18, 32, 0.9);
+  border: 2px solid #ef4444;
   padding: 8px 18px;
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.ult-alert.is-perfect .parry-alert-box {
+  border-color: #fef08a;
+  background: rgba(180, 83, 9, 0.95);
+  transform: scale(1.06);
+}
+
+.parry-alert-box span {
+  color: #fff;
+  font-weight: 900;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.parry-meter-track {
+  position: relative;
+  width: 260px;
+  height: 10px;
   border-radius: 999px;
+  background: rgba(30, 41, 59, 0.95);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.parry-meter-sweet {
+  position: absolute;
+  left: 82%;
+  width: 18%;
+  top: 0;
+  bottom: 0;
+  background: rgba(250, 204, 21, 0.52);
+  border-left: 2px solid #fef08a;
+  z-index: 2;
+}
+
+.parry-meter-fill {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(90deg, #ef4444, #f59e0b, #fef08a);
+  z-index: 1;
+  transition: width 0.04s linear;
 }
 
 @keyframes pulseAlert {
@@ -576,7 +784,7 @@ input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  z-index: 3;
+  z-index: 5;
 }
 
 .top-left-tools,
@@ -657,7 +865,7 @@ input {
   font-size: 16px;
   padding: 5px 16px;
   border-radius: 999px;
-  z-index: 3;
+  z-index: 5;
 }
 
 .event-banner {
@@ -672,7 +880,7 @@ input {
   padding: 6px 18px;
   border-radius: 999px;
   white-space: nowrap;
-  z-index: 3;
+  z-index: 5;
 }
 
 /* 线性扳机大字爆评（场地中上方一闪即收） */
@@ -688,7 +896,7 @@ input {
   border-radius: 12px;
   border: 2px solid rgba(255, 255, 255, 0.72);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  z-index: 4;
+  z-index: 6;
   pointer-events: none;
 }
 
@@ -740,7 +948,7 @@ input {
   padding: 7px 18px;
   border-radius: 999px;
   white-space: nowrap;
-  z-index: 3;
+  z-index: 5;
   pointer-events: none;
 }
 
@@ -822,7 +1030,7 @@ input {
   flex-direction: column;
   gap: 6px;
   font-size: 11px;
-  z-index: 2;
+  z-index: 5;
 }
 
 .hw-hud.left {
@@ -850,37 +1058,25 @@ input {
   color: #f8fafc;
 }
 
-.hw-heat {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  color: #cbd5e1;
+.hw-status-pill {
   font-size: 10px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #fff;
+  background: #64748b;
 }
 
-.heat-pip {
-  width: 10px;
-  height: 7px;
-  border-radius: 2px;
-  background: rgba(148, 163, 184, 0.25);
+.hw-status-pill.st-frozen {
+  background: #0284c7;
 }
 
-.heat-pip.on {
-  background: #f97316;
+.hw-status-pill.st-burn {
+  background: #ea580c;
 }
 
-.heat-pip.over {
-  background: #ef4444;
-  animation: heatFlash 0.35s infinite alternate;
-}
-
-@keyframes heatFlash {
-  from {
-    opacity: 0.4;
-  }
-  to {
-    opacity: 1;
-  }
+.hw-status-pill.st-shock {
+  background: #0891b2;
 }
 
 .hw-flash {
@@ -984,6 +1180,11 @@ input {
   color: #f8fafc;
 }
 
+.chip-tags span b {
+  color: #facc15;
+  margin-left: 2px;
+}
+
 .hud-warn {
   font-size: 10px;
   color: #fde047;
@@ -1075,6 +1276,16 @@ input {
   color: #fff;
   background: var(--chip, var(--orange));
   padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.chip-stack-badge {
+  font-size: 10px;
+  font-weight: 900;
+  color: #9a3412;
+  background: #ffedd5;
+  border: 1px solid #fdba74;
+  padding: 1px 7px;
   border-radius: 999px;
 }
 
@@ -1231,7 +1442,7 @@ input {
   color: var(--muted);
 }
 
-/* 实战全黑聚光蒙版 7 步新手教学 */
+/* 实战全黑聚光蒙版 6 步新手教学 */
 .tut-skip-btn {
   position: absolute;
   top: 12px;
@@ -1410,41 +1621,6 @@ input {
   border: 1px solid rgba(148, 163, 184, 0.35);
 }
 
-.tut-zone-slice {
-  position: absolute;
-  left: 30%;
-  width: 35%;
-  top: 0;
-  bottom: 0;
-  background: rgba(0, 212, 255, 0.22);
-  border-left: 1px dashed #22d3ee;
-  border-right: 1px dashed #22d3ee;
-  font-size: 9px;
-  font-weight: 800;
-  color: #bae6fd;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 2;
-}
-
-.tut-zone-smash {
-  position: absolute;
-  left: 85%;
-  width: 15%;
-  top: 0;
-  bottom: 0;
-  background: rgba(245, 91, 0, 0.28);
-  border-left: 2px solid #f55b00;
-  font-size: 9px;
-  font-weight: 800;
-  color: #fed7aa;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 2;
-}
-
 .tut-depth-fill {
   position: relative;
   height: 100%;
@@ -1454,69 +1630,21 @@ input {
   z-index: 1;
 }
 
-/* 第 7 步通关总结卡 */
-.tutorial-complete-overlay {
-  background: rgba(5, 11, 22, 0.78);
+.tut-zone-smash-wide {
+  position: absolute;
+  left: 80%;
+  width: 20%;
+  top: 0;
+  bottom: 0;
+  background: rgba(245, 91, 0, 0.3);
+  border-left: 2px solid #f55b00;
+  font-size: 9px;
+  font-weight: 800;
+  color: #fed7aa;
+  display: flex;
+  align-items: center;
   justify-content: center;
-  align-items: center;
-  z-index: 15;
-}
-
-.tut-complete-card {
-  width: min(740px, 90vw);
-  background: var(--panel);
-  color: var(--text);
-  border: 2px solid #cbd5e1;
-  border-radius: 22px;
-  padding: 26px 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  text-align: center;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-}
-
-.tut-complete-card h2 {
-  font-size: 30px;
-  font-weight: 900;
-  color: #0f172a;
-}
-
-.tut-summary-grid {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin: 4px 0;
-  text-align: left;
-}
-
-.tut-sum-item {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  border-left: 4px solid var(--cyan);
-  border-radius: 10px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.tut-sum-item:nth-child(even) {
-  border-left-color: var(--orange);
-}
-
-.tut-sum-item strong {
-  font-size: 13px;
-  font-weight: 900;
-  color: #0f172a;
-}
-
-.tut-sum-item span {
-  font-size: 11px;
-  color: #475569;
-  line-height: 1.4;
+  z-index: 2;
 }
 
 /* 首页 3 按钮并列排 */
@@ -1729,22 +1857,4 @@ input {
   border-radius: 999px;
   white-space: nowrap;
   pointer-events: none;
-}
-
-/* 简化后的单一 80%+ 暴扣线 */
-.tut-zone-smash-wide {
-  position: absolute;
-  left: 80%;
-  width: 20%;
-  top: 0;
-  bottom: 0;
-  background: rgba(245, 91, 0, 0.3);
-  border-left: 2px solid #f55b00;
-  font-size: 9px;
-  font-weight: 800;
-  color: #fed7aa;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 2;
 }
