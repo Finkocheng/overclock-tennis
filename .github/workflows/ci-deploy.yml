@@ -1,0 +1,77 @@
+name: Build & Deploy Overclock Tennis
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-redline:
+    name: Build & Redline Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build static site bundle
+        run: npm run build
+
+      - name: Redline checks
+        run: |
+          if [ -n "$(git ls-files game.bundle.js 发布包_静态网站)" ]; then
+            echo "ERROR: Compiled artifacts must not be committed to git."
+            git ls-files game.bundle.js 发布包_静态网站
+            exit 1
+          fi
+          if grep -rn "trigger-rumble" src/; then
+            echo "ERROR: Non-standard trigger-rumble API is forbidden in web build."
+            exit 1
+          fi
+          echo "Redline checks passed."
+
+      - name: Upload built static site artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: 发布包_静态网站
+
+  deploy-pages:
+    name: Deploy GitHub Pages
+    needs: build-and-redline
+    # 私有库免费版未启用 Pages 时自动跳过，避免 Actions 报红；切公开并开启 Pages 后自动发布
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

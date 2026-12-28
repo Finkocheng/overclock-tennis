@@ -1,0 +1,7 @@
+node_modules/
+game.bundle.js
+发布包_静态网站/
+assets/draco/
+*.log
+.DS_Store
+Thumbs.db
