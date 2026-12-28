@@ -101,7 +101,7 @@ function applyDeadzone(x: number, y: number): Vec2 {
 export class InputManager {
   private keys = new Set<string>();
   private keyEdges = new Set<string>();
-  private mouseNorm: Vec2 = { x: 0, y: -0.6 };
+  private mouseNorm: Vec2 = { x: 0, y: 0 };
   private mouseActive = false;
   private states: [PerPlayerInputState, PerPlayerInputState] = [createInitialState(), createInitialState()];
   private rumble: RumbleManager;
@@ -140,7 +140,7 @@ export class InputManager {
   public recordHitSample(playerIdx: PlayerIndex, side: SwingSide, depth: number): void {
     const st = this.states[playerIdx];
     const pct = Math.round(Math.max(0, Math.min(1, depth)) * 100);
-    const label = side === 'left' ? `LT ${pct}%` : side === 'right' ? `RT ${pct}%` : `LT+RT ${pct}%`;
+    const label = side === 'left' ? `LT ${pct}%` : side === 'right' ? `RT ${pct}%` : `LT+RT 必杀`;
     st.lastSampleLabel = label;
     st.lastSampleAt = performance.now();
   }
@@ -151,14 +151,15 @@ export class InputManager {
     sensitivities: [number, number],
     ballInSweetZone: [boolean, boolean],
     isReadyScreen: boolean,
+    canCastUlt: [boolean, boolean] = [true, true],
   ): [PlayerInputSnapshot, PlayerInputSnapshot] {
     const nowMs = performance.now();
     const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
     const connected = rawPads.filter((p): p is Gamepad => p !== null && p.connected);
     this.connectedCount = connected.length;
 
-    const p1 = this.pollPlayer(0, connected[0] ?? null, dt, nowMs, controlModes[0], sensitivities[0], ballInSweetZone[0], isReadyScreen);
-    const p2 = this.pollPlayer(1, connected[1] ?? null, dt, nowMs, controlModes[1], sensitivities[1], ballInSweetZone[1], isReadyScreen);
+    const p1 = this.pollPlayer(0, connected[0] ?? null, dt, nowMs, controlModes[0], sensitivities[0], ballInSweetZone[0], isReadyScreen, canCastUlt[0]);
+    const p2 = this.pollPlayer(1, connected[1] ?? null, dt, nowMs, controlModes[1], sensitivities[1], ballInSweetZone[1], isReadyScreen, canCastUlt[1]);
 
     this.keyEdges.clear();
     return [p1, p2];
@@ -173,6 +174,7 @@ export class InputManager {
     sensitivity: number,
     inSweet: boolean,
     isReadyScreen: boolean,
+    canCastUlt: boolean,
   ): PlayerInputSnapshot {
     const st = this.states[idx];
     let rawLs: Vec2 = { x: 0, y: 0 };
@@ -239,7 +241,6 @@ export class InputManager {
         rawRs = { x: this.mouseNorm.x, y: this.mouseNorm.y };
       }
 
-      // 按住 Q/E 时长模拟 0% ~ 100% 霍尔线性扳机
       if (this.keys.has('KeyQ')) {
         st.kbLtRamp = Math.min(1, st.kbLtRamp + dt * 3.1);
         lt = Math.max(lt, st.kbLtRamp);
@@ -275,7 +276,6 @@ export class InputManager {
       if (this.keyEdges.has('KeyZ')) lbNow = true;
       if (this.keyEdges.has('KeyC')) rbNow = true;
     } else if (!pad) {
-      // 无二手柄时的双人本地调试键位
       const mx = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
       const my = (this.keys.has('ArrowDown') ? 1 : 0) - (this.keys.has('ArrowUp') ? 1 : 0);
       if (mx !== 0 || my !== 0) {
@@ -315,7 +315,6 @@ export class InputManager {
     st.smoothRs.x += (rawRs.x - st.smoothRs.x) * smoothFactor;
     st.smoothRs.y += (rawRs.y - st.smoothRs.y) * smoothFactor;
 
-    // 轨迹残影（最多 14 帧）
     st.lsTrail.push({ x: rawLs.x, y: rawLs.y });
     if (st.lsTrail.length > TRAIL_LEN) st.lsTrail.shift();
     st.rsTrail.push({ x: st.smoothRs.x, y: st.smoothRs.y });
@@ -373,7 +372,7 @@ export class InputManager {
     st.prevLsNavU = lsNavU;
     st.prevLsNavD = lsNavD;
 
-    // 双轨霍尔线性扳机 + 0ms 出单手前摇 + 60ms 取消转双手格挡
+    // 双轨霍尔线性扳机：已移除双扳机格挡，LT+RT 仅在满能时作为必杀技释放键
     let swingTrigger: PlayerInputSnapshot['swingTrigger'] = null;
     let cancelToDual = false;
     let releaseHit: PlayerInputSnapshot['releaseHit'] = null;
@@ -386,7 +385,7 @@ export class InputManager {
       const rtReleased = rt < 0.1 && st.prevRt >= SINGLE_TRIGGER_THRESHOLD;
 
       if (dualHeld && !st.dualLatched) {
-        if (st.pendingSingleSide !== null && nowMs - st.pendingSingleAtMs <= CANCEL_WINDOW_MS) {
+        if (canCastUlt && st.pendingSingleSide !== null && nowMs - st.pendingSingleAtMs <= CANCEL_WINDOW_MS) {
           cancelToDual = true;
         }
         st.dualLatched = true;
@@ -399,8 +398,8 @@ export class InputManager {
           fromPeakSample: false,
           atMs: nowMs,
         };
-      } else if (st.pendingSingleSide !== null && nowMs - st.pendingSingleAtMs <= CANCEL_WINDOW_MS) {
-        // 60ms 取消窗：检查另一侧是否补按过 0.50
+      } else if (canCastUlt && st.pendingSingleSide !== null && nowMs - st.pendingSingleAtMs <= CANCEL_WINDOW_MS) {
+        // 仅满能时允许 60ms 补按另一侧取消转双扳机必杀
         const other = st.pendingSingleSide === 'left' ? rt : lt;
         if (other >= CANCEL_OTHER_THRESHOLD) {
           cancelToDual = true;
@@ -422,9 +421,8 @@ export class InputManager {
           st.pendingSingleSide = 'left';
           st.pendingSingleAtMs = nowMs;
           st.pendingPeakDepth = lt;
-          // LT 切削不再死卡窄区间，甜区内 0ms 即时干脆出拍
+          st.peakSamplingActive = false;
           if (inSweet) {
-            st.peakSamplingActive = false;
             swingTrigger = {
               side: 'left',
               depth: lt,
@@ -432,8 +430,6 @@ export class InputManager {
               fromPeakSample: false,
               atMs: nowMs,
             };
-          } else {
-            st.peakSamplingActive = false;
           }
         } else if (rtCrossedUp) {
           st.pendingSingleSide = 'right';
@@ -441,7 +437,6 @@ export class InputManager {
           st.pendingPeakDepth = rt;
           if (inSweet) {
             if (rt >= 0.8) {
-              // 极快踩底 ≥80%，0ms 当帧直接触发满程暴扣
               st.peakSamplingActive = false;
               swingTrigger = {
                 side: 'right',
@@ -451,7 +446,7 @@ export class InputManager {
                 atMs: nowMs,
               };
             } else {
-              // 真正等待 45ms 峰值采样窗口（或提前冲破 80% / 松手）再结算 RT 力度，修复第 0 帧误判
+              // 45ms 峰值采样窗口（或提前冲破 80% / 松手）再结算 RT 力度
               st.peakSamplingActive = true;
             }
           } else {
@@ -460,7 +455,6 @@ export class InputManager {
         }
       }
 
-      // 甜区内 RT 急按 45ms 峰值采样：冲破 80% / 提前松手 / 满 45ms 时结算触发
       if (!dualHeld && !cancelToDual && st.peakSamplingActive && st.pendingSingleSide !== null) {
         const cur = st.pendingSingleSide === 'left' ? lt : rt;
         if (cur > st.pendingPeakDepth) st.pendingPeakDepth = cur;
@@ -477,7 +471,7 @@ export class InputManager {
       }
 
       // 预按蓄力显示状态
-      if (dualHeld) {
+      if (dualHeld && canCastUlt) {
         st.chargingSide = 'dual';
         st.chargeDepth = Math.max(lt, rt);
       } else if (lt >= 0.12 && lt >= rt) {
@@ -506,7 +500,7 @@ export class InputManager {
       }
     } else {
       // 体感模式：未按扳机绝不误触；按住 LT/RT + 横甩触发，并锁定 0.35s 回手冷却
-      if (dualHeld) {
+      if (dualHeld && canCastUlt) {
         st.chargingSide = 'dual';
         st.chargeDepth = Math.max(lt, rt);
       } else if (lt >= 0.2) {
@@ -538,7 +532,7 @@ export class InputManager {
         } else if (lt >= 0.25) {
           swingTrigger = {
             side: 'left',
-            depth: Math.min(0.62, Math.max(0.32, lt)), // 按住 LT + 横甩默认偏切削/弧线控力
+            depth: Math.max(0.42, lt), // LT 体感横甩直接走青蓝切削
             fromMotion: true,
             fromPeakSample: false,
             atMs: nowMs,
@@ -547,7 +541,7 @@ export class InputManager {
         } else if (rt >= 0.25) {
           swingTrigger = {
             side: 'right',
-            depth: rt >= 0.85 ? 1.0 : Math.max(0.65, rt), // 按住 RT + 横甩偏暴力平击/重扣
+            depth: rt >= 0.8 ? 1.0 : Math.max(0.62, rt), // 与新版 RT ≥ 80% 暴扣线对齐
             fromMotion: true,
             fromPeakSample: false,
             atMs: nowMs,

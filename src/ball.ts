@@ -8,7 +8,7 @@ export type BallSpecialType =
   | 'ice_ult'
   | 'meteor_ult'
   | 'laser_ult'
-  | 'golden_smash';
+  | 'counter_smash';
 
 export interface BallShotParams {
   start: THREE.Vector3;
@@ -20,7 +20,6 @@ export interface BallShotParams {
   special: BallSpecialType;
   tier: number;
   curveX?: number;
-  fromBlock?: boolean;
   fromOverload?: boolean;
   fromServe?: boolean;
 }
@@ -67,14 +66,25 @@ export class TennisBall {
   private shadowMesh: THREE.Mesh;
   private shadowMat: THREE.MeshBasicMaterial;
 
-  // 连贯 3D 丝带拖尾（水平 + 垂直双正交丝带，全视角清晰）
+  // 连贯 3D 丝带拖尾（水平 + 垂直双正交丝带，零每帧 GC 池化复用）
   private trailMesh: THREE.Mesh;
   private trailGeo: THREE.BufferGeometry;
   private trailMat: THREE.MeshBasicMaterial;
   private trailPositions: Float32Array;
   private trailColors: Float32Array;
-  private trailHistory: THREE.Vector3[] = [];
+  private trailPool: THREE.Vector3[] = [];
+  private trailCount = 0;
   private trailPhase = 0;
+
+  // 复用临时计算对象（杜绝 updateTrail 每帧堆分配）
+  private _headCol = new THREE.Color();
+  private _tailCol = new THREE.Color();
+  private _tmpCol = new THREE.Color();
+  private _dir = new THREE.Vector3();
+  private _side = new THREE.Vector3();
+  private _up = new THREE.Vector3(0, 1, 0);
+  private _ortho = new THREE.Vector3();
+  private _pt = new THREE.Vector3();
 
   public active = true;
   public position = new THREE.Vector3(0, 1.4, 8);
@@ -89,7 +99,6 @@ export class TennisBall {
   public duration = 0.8;
   public arcHeight = 2.6;
   public curveX = 0;
-  public fromBlock = false;
   public fromOverload = false;
   public fromServe = false;
 
@@ -117,6 +126,10 @@ export class TennisBall {
   constructor(id: number, scene: THREE.Scene) {
     this.id = id;
     this.mesh = new THREE.Group();
+
+    for (let i = 0; i < TRAIL_POINTS; i++) {
+      this.trailPool.push(new THREE.Vector3());
+    }
 
     this.coreMesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.24, 18, 16),
@@ -220,9 +233,22 @@ export class TennisBall {
     this.trailMat.dispose();
   }
 
+  public isUltimate(): boolean {
+    return this.special === 'ice_ult' || this.special === 'meteor_ult' || this.special === 'laser_ult';
+  }
+
   public clearTrail(): void {
-    this.trailHistory.length = 0;
+    this.trailCount = 0;
     this.trailMesh.visible = false;
+  }
+
+  private pushTrailPoint(src: THREE.Vector3): void {
+    const newCount = Math.min(TRAIL_POINTS, this.trailCount + 1);
+    for (let i = newCount - 1; i >= 1; i--) {
+      this.trailPool[i].copy(this.trailPool[i - 1]);
+    }
+    this.trailPool[0].copy(src);
+    this.trailCount = newCount;
   }
 
   public setIdlePosition(x: number, y: number, z: number): void {
@@ -242,12 +268,11 @@ export class TennisBall {
     const h = Math.max(0, this.position.y - 0.24);
     const sizeFactor = this.isBomb
       ? 1.48
-      : this.special === 'meteor_ult' || this.special === 'ice_ult' || this.special === 'laser_ult'
+      : this.isUltimate()
         ? 1.58
-        : this.special === 'golden_smash'
-          ? 1.24
+        : this.special === 'counter_smash'
+          ? 1.28
           : 1.0;
-    // 贴地瞬间最扎实且与球体同宽，高空逐渐缩小变淡，方便 3D 俯视角精准判落点
     const scale = sizeFactor * Math.max(0.36, 1.08 - h * 0.095);
     const opacity = Math.max(0.24, 0.88 * Math.exp(-h * 0.22));
     this.shadowMesh.position.set(this.position.x, 0.028, this.position.z);
@@ -271,25 +296,21 @@ export class TennisBall {
     if (this.special === 'meteor_ult') {
       return { headColor: 0xfef08a, tailColor: 0xea580c, width: 0.34, opacity: 0.9, zigzag: 0 };
     }
-    if (this.special === 'golden_smash') {
-      return { headColor: 0xffffff, tailColor: 0xfacc15, width: 0.26, opacity: 0.88, zigzag: 0 };
+    if (this.special === 'counter_smash') {
+      return { headColor: 0xffffff, tailColor: 0xfacc15, width: 0.28, opacity: 0.92, zigzag: 0 };
     }
     if (this.special === 'flame_power') {
       return { headColor: 0xfef08a, tailColor: 0xf55b00, width: 0.22, opacity: 0.82, zigzag: 0 };
     }
     if (this.tier >= 3) {
-      // 太阳陨石：赤金宽带
       return { headColor: 0xfef08a, tailColor: 0xef4444, width: 0.28, opacity: 0.88, zigzag: 0 };
     }
     if (this.tier === 2) {
-      // 闪电：青色折线丝带
       return { headColor: 0xe0f2fe, tailColor: 0x00d4ff, width: 0.18, opacity: 0.86, zigzag: 0.22 };
     }
     if (this.tier === 1) {
-      // 火焰：橙红丝带
       return { headColor: 0xfde68a, tailColor: 0xf55b00, width: 0.2, opacity: 0.8, zigzag: 0 };
     }
-    // 普通球：干净淡白丝带
     return { headColor: 0xf8fafc, tailColor: 0x94a3b8, width: 0.12, opacity: 0.48, zigzag: 0 };
   }
 
@@ -300,16 +321,11 @@ export class TennisBall {
     }
     this.trailPhase += dt * 36;
 
-    // 仅在球实际移动时推进轨迹点
-    const lastPt = this.trailHistory[0];
-    if (!lastPt || lastPt.distanceToSquared(this.position) > 0.0025) {
-      this.trailHistory.unshift(this.position.clone());
-      if (this.trailHistory.length > TRAIL_POINTS) {
-        this.trailHistory.length = TRAIL_POINTS;
-      }
+    if (this.trailCount === 0 || this.trailPool[0].distanceToSquared(this.position) > 0.0025) {
+      this.pushTrailPoint(this.position);
     }
 
-    const count = this.trailHistory.length;
+    const count = this.trailCount;
     if (count < 2) {
       this.trailMesh.visible = false;
       return;
@@ -319,24 +335,24 @@ export class TennisBall {
     const style = this.getTrailStyle();
     this.trailMat.opacity = style.opacity;
 
-    const headCol = new THREE.Color(style.headColor);
-    const tailCol = new THREE.Color(style.tailColor);
-    const tmpCol = new THREE.Color();
-    const dir = new THREE.Vector3();
-    const side = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
-    const ortho = new THREE.Vector3();
-    const pt = new THREE.Vector3();
+    this._headCol.setHex(style.headColor);
+    this._tailCol.setHex(style.tailColor);
 
     const vertsPerRibbon = TRAIL_POINTS * 2;
+    const dir = this._dir;
+    const side = this._side;
+    const up = this._up;
+    const ortho = this._ortho;
+    const pt = this._pt;
+    const tmpCol = this._tmpCol;
 
     for (let i = 0; i < TRAIL_POINTS; i++) {
       const srcIdx = Math.min(i, count - 1);
-      pt.copy(this.trailHistory[srcIdx]);
+      pt.copy(this.trailPool[srcIdx]);
 
       const nextIdx = Math.min(srcIdx + 1, count - 1);
       const prevIdx = Math.max(srcIdx - 1, 0);
-      dir.subVectors(this.trailHistory[prevIdx], this.trailHistory[nextIdx]);
+      dir.subVectors(this.trailPool[prevIdx], this.trailPool[nextIdx]);
       if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
       dir.normalize();
 
@@ -345,20 +361,18 @@ export class TennisBall {
       side.normalize();
       ortho.crossVectors(side, dir).normalize();
 
-      const t = i / (TRAIL_POINTS - 1); // 0=球头, 1=尾端
+      const t = i / (TRAIL_POINTS - 1);
       const fade = Math.max(0, 1 - t);
       const halfW = style.width * (0.15 + fade * 0.85) * (srcIdx === count - 1 && count < TRAIL_POINTS ? 0 : 1);
 
-      // 闪电档位叠加锐利折线偏移
       if (style.zigzag > 0 && i > 0 && i < count - 1) {
         const zigSign = ((i + Math.floor(this.trailPhase)) % 2 === 0 ? 1 : -1) * fade;
         pt.addScaledVector(side, zigSign * style.zigzag);
         pt.addScaledVector(ortho, ((i % 3) - 1) * style.zigzag * 0.45 * fade);
       }
 
-      tmpCol.copy(headCol).lerp(tailCol, t).multiplyScalar(fade);
+      tmpCol.copy(this._headCol).lerp(this._tailCol, t).multiplyScalar(fade);
 
-      // 丝带 0：水平展宽（俯视角最清晰）
       const v0 = i * 2;
       const v1 = v0 + 1;
       this.trailPositions[v0 * 3] = pt.x + side.x * halfW;
@@ -369,7 +383,6 @@ export class TennisBall {
       this.trailPositions[v1 * 3 + 1] = pt.y - side.y * halfW;
       this.trailPositions[v1 * 3 + 2] = pt.z - side.z * halfW;
 
-      // 丝带 1：竖直正交展宽（平视与抛物线顶弧更饱满）
       const v2 = vertsPerRibbon + i * 2;
       const v3 = v2 + 1;
       const halfH = halfW * 0.82;
@@ -381,11 +394,21 @@ export class TennisBall {
       this.trailPositions[v3 * 3 + 1] = pt.y - ortho.y * halfH;
       this.trailPositions[v3 * 3 + 2] = pt.z - ortho.z * halfH;
 
-      for (const vi of [v0, v1, v2, v3]) {
-        this.trailColors[vi * 3] = tmpCol.r;
-        this.trailColors[vi * 3 + 1] = tmpCol.g;
-        this.trailColors[vi * 3 + 2] = tmpCol.b;
-      }
+      const r = tmpCol.r;
+      const g = tmpCol.g;
+      const b = tmpCol.b;
+      this.trailColors[v0 * 3] = r;
+      this.trailColors[v0 * 3 + 1] = g;
+      this.trailColors[v0 * 3 + 2] = b;
+      this.trailColors[v1 * 3] = r;
+      this.trailColors[v1 * 3 + 1] = g;
+      this.trailColors[v1 * 3 + 2] = b;
+      this.trailColors[v2 * 3] = r;
+      this.trailColors[v2 * 3 + 1] = g;
+      this.trailColors[v2 * 3 + 2] = b;
+      this.trailColors[v3 * 3] = r;
+      this.trailColors[v3 * 3 + 1] = g;
+      this.trailColors[v3 * 3 + 2] = b;
     }
 
     (this.trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
@@ -405,9 +428,8 @@ export class TennisBall {
     this.position.copy(params.start);
     this.prevPos.copy(params.start);
     this.clearTrail();
-    this.trailHistory.push(params.start.clone());
+    this.pushTrailPoint(params.start);
 
-    // 普通球落点钳位在界内（留 0.3m 安全边距），避免新手误抽界外
     const clampedX = Math.max(-(HALF_W - SAFE_MARGIN), Math.min(HALF_W - SAFE_MARGIN, params.targetX));
     const clampedZ = Math.max(-(HALF_L - SAFE_MARGIN), Math.min(HALF_L - SAFE_MARGIN, params.targetZ));
     this.targetPos.set(clampedX, 0.24, clampedZ);
@@ -419,7 +441,6 @@ export class TennisBall {
     this.lastHitter = params.lastHitter;
     this.special = params.special;
     this.tier = params.tier;
-    this.fromBlock = !!params.fromBlock;
     this.fromOverload = !!params.fromOverload;
     this.fromServe = !!params.fromServe;
 
@@ -449,9 +470,9 @@ export class TennisBall {
     const dir = new THREE.Vector3(targetX - start.x, 0, targetZ - start.z);
     if (dir.lengthSq() < 0.01) dir.set(0, 0, lastHitter === 0 ? -1 : 1);
     dir.normalize();
-    this.linearVel.copy(dir).multiplyScalar(25.5);
+    this.linearVel.copy(dir).multiplyScalar(22.5); // 略微平滑便于防守方读取收缩时机环
     this.position.y = 1.12;
-    this.trailHistory.push(this.position.clone());
+    this.pushTrailPoint(this.position);
     this.mesh.position.copy(this.position);
     this.syncAppearance();
     this.syncShadow();
@@ -501,16 +522,15 @@ export class TennisBall {
       coreMat.emissiveIntensity = 1.1;
       glowMat.color.setHex(0x38bdf8);
       glowMat.opacity = 0.28;
-    } else if (this.special === 'flame_power' || this.special === 'golden_smash') {
-      this.mesh.scale.setScalar(this.special === 'golden_smash' ? 1.32 : 1.18);
-      const isGold = this.special === 'golden_smash';
-      coreMat.color.setHex(isGold ? 0xfef08a : 0xfed7aa);
-      coreMat.emissive.setHex(isGold ? 0xfacc15 : 0xf55b00);
-      coreMat.emissiveIntensity = 1.8;
-      glowMat.color.setHex(isGold ? 0xfacc15 : 0xf97316);
-      glowMat.opacity = 0.42;
+    } else if (this.special === 'flame_power' || this.special === 'counter_smash') {
+      const isCounter = this.special === 'counter_smash';
+      this.mesh.scale.setScalar(isCounter ? 1.34 : 1.18);
+      coreMat.color.setHex(isCounter ? 0xfef08a : 0xfed7aa);
+      coreMat.emissive.setHex(isCounter ? 0xfacc15 : 0xf55b00);
+      coreMat.emissiveIntensity = 1.9;
+      glowMat.color.setHex(isCounter ? 0xfacc15 : 0xf97316);
+      glowMat.opacity = 0.45;
     } else {
-      // 连击升温 4 档：0 普通 / 1 火焰 / 2 闪电 / 3 太阳陨石
       this.mesh.scale.setScalar(1 + this.tier * 0.14);
       if (this.tier === 0) {
         coreMat.color.setHex(0xd9f99d);
@@ -589,7 +609,6 @@ export class TennisBall {
     if (this.linearMode) {
       this.position.addScaledVector(this.linearVel, dt);
       this.position.y = 1.12;
-      // 撞击左右侧墙：不判出界，触发 1 次镜面折射
       if (!this.laserBounced && Math.abs(this.position.x) >= WALL_HALF_W - 0.35) {
         this.laserBounced = true;
         this.position.x = Math.sign(this.position.x) * (WALL_HALF_W - 0.38);
@@ -608,13 +627,12 @@ export class TennisBall {
       const y = baseH + 4 * this.arcHeight * t * (1 - t);
       this.position.set(x, Math.max(0.24, y), z);
 
-      // 检测是否过网
       if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
         this.crossedNet = true;
         events.crossedNet = true;
         if (this.position.y < NET_H + 0.14) {
           this.position.y = NET_H + 0.2;
-          this.duration *= 1.14; // 擦网减速过网，不判死球
+          this.duration *= 1.14;
           events.hitNetTop = true;
         }
       }
@@ -630,12 +648,11 @@ export class TennisBall {
         const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
         this.vel.set(
           dx * 0.65,
-          this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2,
+          this.special === 'meteor_ult' ? 4.4 : 4.2,
           dirZ * Math.max(6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul),
         );
       }
     } else {
-      // 第一次落地后的自然弹跳（二次落地判丢分）
       this.vel.y -= 14.5 * dt;
       this.position.addScaledVector(this.vel, dt);
       if (this.position.y <= 0.24 && this.vel.y < 0) {
