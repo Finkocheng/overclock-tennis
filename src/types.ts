@@ -303,6 +303,22 @@ export interface Vec2 {
   y: number;
 }
 
+export interface NsGyroSnapshot {
+  supported: boolean;
+  connected: boolean;
+  deviceName: string;
+  lastReportId: number;
+  packetRateHz: number;
+  calibrating: boolean;
+  calibrated: boolean;
+  horizDps: number; // 左右甩角速度 (deg/s)
+  vertDps: number; // 上下甩角速度 (deg/s)
+  totalDps: number;
+  zlHeld: boolean;
+  zrHeld: boolean;
+  lastUpdateMs: number;
+}
+
 export interface PlayerInputSnapshot {
   source: 'gamepad' | 'keyboard' | 'none';
   gamepadIndex: number;
@@ -317,6 +333,10 @@ export interface PlayerInputSnapshot {
   lt: number;
   rt: number;
   flickSpeed: number; // 体感横向甩动速度（归一化）
+  motionHorizNorm?: number; // 左右甩响应（高弧切削）
+  motionVertNorm?: number; // 上下甩响应（低平扣杀）
+  motionLastGesture?: 'horiz' | 'vert' | 'ult' | null;
+  nsGyro?: NsGyroSnapshot;
   motionCalibrated: boolean;
   motionHintVisible: boolean;
   lastSampleLabel: string; // 如 "RT 96%"

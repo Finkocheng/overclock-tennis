@@ -1,7 +1,29 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { AnimStateKey, CHARACTERS, CharacterId, PlayerIndex } from './types';
+
+// 通用公开动作库（Mesh2Motion / Quaternius / Mixamo / 混元）Clip 名称模糊映射表
+const ANIM_ALIAS_MAP: Record<AnimStateKey, string[]> = {
+  Idle: ['Idle', 'idle', 'Standing', 'Breath', 'Wait', 'Idle_Neutral', 'Combat_Idle'],
+  Run: ['Run', 'run', 'Jog', 'Sprint', 'Walk', 'Locomotion', 'FastRun'],
+  ServeToss: ['ServeToss', 'Throw', 'Cast', 'Jump', 'Serve'],
+  Charge_L: ['Charge_L', 'Guard', 'Prepare', 'Idle'],
+  Charge_R: ['Charge_R', 'Charge', 'Prepare', 'Idle'],
+  Swing_L: ['Swing_L', 'Slash', 'Attack_1', 'Attack', 'Forehand', 'Punch_L', 'Swing'],
+  Swing_R: ['Swing_R', 'HeavyAttack', 'Attack_2', 'Slash', 'Attack', 'Backhand', 'Smash', 'Swing'],
+  Block: ['Block', 'Guard', 'Defend', 'Parry'],
+  PerfectParry: ['PerfectParry', 'Parry', 'Slash', 'Counter', 'Attack_2', 'Swing_R'],
+  UltCharge: ['UltCharge', 'PowerUp', 'Charge', 'Cast', 'Spell'],
+  Frozen: ['Frozen', 'Idle'],
+  HitWall: ['HitWall', 'Hit', 'Damage', 'Impact', 'Knockback', 'Fall', 'Death'],
+  Shock: ['Shock', 'Hit', 'Stun', 'Electric'],
+  Dive_MissHand: ['Dive_MissHand', 'Hit', 'Damage', 'Dive', 'Stumble'],
+  Win: ['Win', 'Victory', 'Cheer', 'Wave', 'Celebrate', 'Dance', 'Emote'],
+};
+
+const RIGHT_HAND_BONE_RE = /(socket_racket_r|mixamorig:?righthand|right.?hand|hand[._-]?r\b|wrist[._-]?r\b|r_hand)/i;
 
 const RACKET_REST_OFFSETS: Record<CharacterId, [number, number, number]> = {
   penguin: [0.42, 0.66, 0.16],
@@ -524,6 +546,7 @@ export class CharacterRig {
   private glbActions = new Map<string, THREE.AnimationAction>();
   private glbRacket: THREE.Group | null = null;
   private glbRacketAttachedToSocket = false;
+  private glbInvModelScale = 1;
   private activeAnim: AnimStateKey = 'Idle';
   private animTimer = 0;
 
@@ -761,7 +784,8 @@ export class CharacterRig {
 
   public attachGlbModel(gltfScene: THREE.Object3D, animations: THREE.AnimationClip[], charId: CharacterId): void {
     if (this.charId !== charId) return;
-    const cloned = gltfScene.clone(true);
+    // 使用 SkeletonUtils.clone 保障带骨 SkinnedMesh 双人同角互不抢骨架
+    const cloned = cloneSkinned(gltfScene);
 
     const box = new THREE.Box3().setFromObject(cloned);
     const size = new THREE.Vector3();
@@ -804,11 +828,24 @@ export class CharacterRig {
     const racket = createRacketMesh(CHARACTERS[charId].accentColor);
     racket.scale.setScalar(this.racketScaleCur);
     const racketPivot = new THREE.Group();
-    const socketR = cloned.getObjectByName('Socket_Racket_R');
+    let socketR: THREE.Object3D | null = cloned.getObjectByName('Socket_Racket_R') ?? null;
+    if (!socketR) {
+      cloned.traverse((obj) => {
+        if (!socketR && RIGHT_HAND_BONE_RE.test(obj.name)) {
+          socketR = obj;
+        }
+      });
+    }
     if (socketR) {
+      // 补偿父级模型缩放，确保挂载到右手骨骼的球拍大小协调
+      const invParentScale = scale > 0.01 ? 1 / scale : 1;
+      this.glbInvModelScale = invParentScale;
+      racket.scale.setScalar(this.racketScaleCur * invParentScale);
+      racket.rotation.set(0.35, 0, -0.15);
       socketR.add(racket);
       this.glbRacketAttachedToSocket = true;
     } else {
+      this.glbInvModelScale = 1;
       const [rx, ry, rz] = RACKET_REST_OFFSETS[charId];
       racketPivot.position.set(rx, ry, rz);
       racket.position.set(0.03, -0.06, 0.06);
@@ -828,11 +865,34 @@ export class CharacterRig {
     this.collectFlashMaterials(animPivot);
     this.setFpvBodyHidden(this.fpvBodyHidden);
 
+    this.glbActions.clear();
     if (animations.length > 0) {
       this.glbMixer = new THREE.AnimationMixer(cloned);
-      for (const clip of animations) {
-        this.glbActions.set(clip.name, this.glbMixer.clipAction(clip));
+      const findClip = (aliases: string[]): THREE.AnimationClip | null => {
+        for (const a of aliases) {
+          const exact = animations.find((c) => c.name.toLowerCase() === a.toLowerCase());
+          if (exact) return exact;
+        }
+        for (const a of aliases) {
+          const fuzzy = animations.find((c) => c.name.toLowerCase().includes(a.toLowerCase()));
+          if (fuzzy) return fuzzy;
+        }
+        return null;
+      };
+      (Object.keys(ANIM_ALIAS_MAP) as AnimStateKey[]).forEach((stateKey) => {
+        const clip = findClip(ANIM_ALIAS_MAP[stateKey]);
+        if (clip && this.glbMixer) {
+          this.glbActions.set(stateKey, this.glbMixer.clipAction(clip));
+        }
+      });
+      // 若无 Idle 兜底取首条剪辑，保证带骨模型默认活起来
+      if (!this.glbActions.has('Idle') && animations[0]) {
+        this.glbActions.set('Idle', this.glbMixer.clipAction(animations[0]));
       }
+      const startAct = this.glbActions.get('Idle');
+      if (startAct) startAct.play();
+    } else {
+      this.glbMixer = null;
     }
   }
 
@@ -929,7 +989,7 @@ export class CharacterRig {
       this.ultPillar.group.rotation.y += dt * 5.2;
       const pScale = 0.92 + Math.sin(this.elapsed * 22) * 0.1;
       this.ultPillar.group.scale.set(pScale, 1 + Math.sin(this.elapsed * 16) * 0.12, pScale);
-      this.ultPillar.outerMat.opacity = fpvUltActive ? 0.2 : 0.3 + Math.sin(this.elapsed * 18) * 0.12;
+      this.ultPillar.outerMat.opacity = fpvUltActive ? 0.11 : 0.18 + Math.sin(this.elapsed * 18) * 0.06;
     }
 
     const showMechaHolo = ultChanneling && this.charId === 'mecha';
@@ -986,17 +1046,32 @@ export class CharacterRig {
     }
 
     // 驱动 GLB 骨骼或程序化潮玩骨骼姿态
+    const hasSkeletalClip = this.glbMixer !== null && this.glbActions.has(this.activeAnim);
     if (this.glbMixer) {
+      const targetAct = this.glbActions.get(this.activeAnim) ?? this.glbActions.get('Idle');
+      if (targetAct && !targetAct.isRunning()) {
+        for (const act of this.glbActions.values()) {
+          if (act !== targetAct) act.fadeOut(0.1);
+        }
+        targetAct.reset().fadeIn(0.1).play();
+      }
       this.glbMixer.update(dt);
     }
     if (this.glbRacket) {
-      this.glbRacket.scale.setScalar(this.racketScaleCur);
+      const mul = this.glbRacketAttachedToSocket ? this.glbInvModelScale : 1;
+      this.glbRacket.scale.setScalar(this.racketScaleCur * mul);
       this.glbRacket.visible = !shocked;
     }
     if (this.glbAnimPivot && !this.proceduralParts) {
       const pv = this.glbAnimPivot;
       const rp = this.glbRacketPivot;
       const lerpG = Math.min(1, dt * 16);
+      if (hasSkeletalClip) {
+        // 已有真实骨骼动作轨时，收敛刚体整体缩放摇晃，只保留自然微幅位移
+        pv.position.y += (0 - pv.position.y) * lerpG;
+        pv.rotation.set(0, 0, 0);
+        pv.scale.set(1, 1, 1);
+      } else {
       pv.position.y += (Math.sin(this.elapsed * 2.8) * 0.025 - pv.position.y) * lerpG;
       pv.rotation.x += (0 - pv.rotation.x) * lerpG;
       pv.rotation.y += (0 - pv.rotation.y) * lerpG;
@@ -1131,6 +1206,7 @@ export class CharacterRig {
         }
         default:
           break;
+      }
       }
       return;
     }

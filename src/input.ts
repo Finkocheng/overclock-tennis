@@ -1,4 +1,5 @@
 import { RumbleManager } from './rumble';
+import { NsGyroManager } from './nsGyro';
 import type { ControlMode, PlayerIndex, PlayerInputSnapshot, SwingSide, Vec2 } from './types';
 
 const DEADZONE = 0.12;
@@ -9,8 +10,10 @@ const DUAL_SIMULTANEOUS_THRESHOLD = 0.55;
 const CANCEL_WINDOW_MS = 60;
 const PEAK_SAMPLE_MS = 45;
 const MOTION_COOLDOWN_S = 0.35;
-const MOTION_FLICK_BASE_THRESHOLD = 2.6; // RS 每秒横向变化量基准
+const MOTION_FLICK_BASE_THRESHOLD = 2.6; // RS 每秒变化量基准
 const MOTION_CALIBRATE_SECONDS = 3.0;
+const NS_SWING_THRESHOLD_DPS = 185; // NS 原生陀螺仪甩拍触发阈值 (deg/s)
+const NS_PEAK_WINDOW_MS = 35; // 方向峰值采样窗口（区分左右甩 vs 上下甩）
 
 interface PerPlayerInputState {
   prevA: boolean;
@@ -27,10 +30,19 @@ interface PerPlayerInputState {
   prevLsNavU: boolean;
   prevLsNavD: boolean;
   prevRsX: number;
+  prevRsY: number;
   smoothRs: Vec2;
   lsTrail: Vec2[];
   rsTrail: Vec2[];
   flickSpeed: number;
+  motionHorizNorm: number;
+  motionVertNorm: number;
+  motionLastGesture: 'horiz' | 'vert' | 'ult' | null;
+  motionPending: boolean;
+  motionPendingAtMs: number;
+  motionPeakHoriz: number;
+  motionPeakVert: number;
+  motionPeakRtHeld: boolean;
   motionCooldown: number;
   motionCalibrated: boolean;
   motionActiveSeconds: number;
@@ -67,10 +79,19 @@ function createInitialState(): PerPlayerInputState {
     prevLsNavU: false,
     prevLsNavD: false,
     prevRsX: 0,
+    prevRsY: 0,
     smoothRs: { x: 0, y: 0 },
     lsTrail: [],
     rsTrail: [],
     flickSpeed: 0,
+    motionHorizNorm: 0,
+    motionVertNorm: 0,
+    motionLastGesture: null,
+    motionPending: false,
+    motionPendingAtMs: 0,
+    motionPeakHoriz: 0,
+    motionPeakVert: 0,
+    motionPeakRtHeld: false,
     motionCooldown: 0,
     motionCalibrated: false,
     motionActiveSeconds: 0,
@@ -105,6 +126,7 @@ export class InputManager {
   private mouseActive = false;
   private states: [PerPlayerInputState, PerPlayerInputState] = [createInitialState(), createInitialState()];
   private rumble: RumbleManager;
+  private nsGyro = new NsGyroManager();
   private connectedCount = 0;
 
   constructor(rumble: RumbleManager) {
@@ -113,6 +135,23 @@ export class InputManager {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('mousemove', this.onMouseMove);
     window.addEventListener('blur', this.onBlur);
+    void this.nsGyro.tryAutoReconnect();
+  }
+
+  public isNsGyroSupported(): boolean {
+    return this.nsGyro.isSupported();
+  }
+
+  public connectNsGyro(playerIdx: PlayerIndex, allowAnyHid = false): Promise<{ ok: boolean; message: string }> {
+    return this.nsGyro.connect(playerIdx, allowAnyHid);
+  }
+
+  public disconnectNsGyro(playerIdx: PlayerIndex): Promise<void> {
+    return this.nsGyro.disconnect(playerIdx);
+  }
+
+  public recalibrateNsGyro(playerIdx: PlayerIndex): void {
+    this.nsGyro.recalibrate(playerIdx);
   }
 
   public dispose(): void {
@@ -349,19 +388,42 @@ export class InputManager {
     st.rsTrail.push({ x: st.smoothRs.x, y: st.smoothRs.y });
     if (st.rsTrail.length > TRAIL_LEN) st.rsTrail.shift();
 
-    // 体感模式：帧间差分估算横向角速度 + 准备页校准
+    // 体感模式：优先读取 NS 原生 180Hz WebHID 陀螺仪，未连接时回退全局映射 RS 差分
+    const nsSnap = this.nsGyro.getSnapshot(idx);
+    const useNsGyro = nsSnap.connected && nsSnap.packetRateHz > 0;
     const rsDeltaX = rawRs.x - st.prevRsX;
+    const rsDeltaY = rawRs.y - st.prevRsY;
     st.prevRsX = rawRs.x;
-    const rawFlickSpeed = dt > 0.001 ? Math.abs(rsDeltaX) / dt : 0;
-    const scaledFlick = rawFlickSpeed * sensitivity;
-    st.flickSpeed = Math.max(scaledFlick, st.flickSpeed * Math.max(0, 1 - dt * 6));
+    st.prevRsY = rawRs.y;
+
+    const rsVelX = dt > 0.001 ? Math.abs(rsDeltaX) / dt : 0;
+    const rsVelY = dt > 0.001 ? Math.abs(rsDeltaY) / dt : 0;
+    const scaledRsH = rsVelX * sensitivity;
+    const scaledRsV = rsVelY * sensitivity;
+    const scaledNsH = nsSnap.horizDps * sensitivity;
+    const scaledNsV = nsSnap.vertDps * sensitivity;
+
+    const instHorizNorm = useNsGyro
+      ? Math.min(1.5, scaledNsH / (NS_SWING_THRESHOLD_DPS * 1.45))
+      : Math.min(1.5, scaledRsH / (MOTION_FLICK_BASE_THRESHOLD * 1.4));
+    const instVertNorm = useNsGyro
+      ? Math.min(1.5, scaledNsV / (NS_SWING_THRESHOLD_DPS * 1.45))
+      : Math.min(1.5, scaledRsV / (MOTION_FLICK_BASE_THRESHOLD * 1.4));
+
+    const decay = Math.max(0, 1 - dt * 6);
+    st.motionHorizNorm = Math.max(instHorizNorm, st.motionHorizNorm * decay);
+    st.motionVertNorm = Math.max(instVertNorm, st.motionVertNorm * decay);
+    st.flickSpeed = Math.max(st.motionHorizNorm, st.motionVertNorm);
     st.motionCooldown = Math.max(0, st.motionCooldown - dt);
 
-    if (controlMode === 'motion' && isReadyScreen) {
+    if (controlMode === 'motion' && useNsGyro) {
+      st.motionCalibrated = true;
+      st.motionActiveSeconds = 0;
+    } else if (controlMode === 'motion' && isReadyScreen) {
       st.motionActiveSeconds += dt;
       if (
         !st.motionCalibrated &&
-        (scaledFlick > MOTION_FLICK_BASE_THRESHOLD * 0.72 ||
+        (Math.max(scaledRsH, scaledRsV) > MOTION_FLICK_BASE_THRESHOLD * 0.72 ||
           (st.activeSource === 'keyboard' && this.keyEdges.has('KeyF')))
       ) {
         st.motionCalibrated = true;
@@ -369,6 +431,7 @@ export class InputManager {
       }
     } else if (controlMode !== 'motion') {
       st.motionActiveSeconds = 0;
+      st.motionPending = false;
     }
 
     // 边沿检测（合并左摇杆四向越阈边沿，方便菜单与暂停项切换）
@@ -553,14 +616,21 @@ export class InputManager {
         st.pendingSingleSide = null;
       }
     } else {
-      // 体感模式：未按扳机绝不误触；按住 LT/RT + 横甩触发，并锁定 0.35s 回手冷却
-      if (allowDualUlt && dualHeld) {
+      // 体感模式：左右甩 = 青蓝高弧切削，上下甩 = 橙红扣杀，按住 RT(ZR) 甩 = 满能必杀
+      const rtHeldForUlt = rt >= 0.35 || (useNsGyro && nsSnap.zrHeld);
+      if (allowDualUlt && rtHeldForUlt) {
         st.chargingSide = 'dual';
-        st.chargeDepth = Math.max(lt, rt);
-      } else if (!dualHeld && lt >= 0.2) {
+        st.chargeDepth = Math.max(rt, nsSnap.zrHeld ? 1.0 : 0);
+      } else if (st.motionHorizNorm > 0.25 && st.motionHorizNorm >= st.motionVertNorm) {
+        st.chargingSide = 'left';
+        st.chargeDepth = Math.min(1, st.motionHorizNorm);
+      } else if (st.motionVertNorm > 0.25) {
+        st.chargingSide = 'right';
+        st.chargeDepth = Math.min(1, st.motionVertNorm);
+      } else if (lt >= 0.2) {
         st.chargingSide = 'left';
         st.chargeDepth = lt;
-      } else if (!dualHeld && rt >= 0.2) {
+      } else if (rt >= 0.2) {
         st.chargingSide = 'right';
         st.chargeDepth = rt;
       } else {
@@ -568,46 +638,67 @@ export class InputManager {
         st.chargeDepth = 0;
       }
 
-      const flickTriggered =
-        st.motionCooldown <= 0 &&
-        (scaledFlick >= MOTION_FLICK_BASE_THRESHOLD ||
-          (st.activeSource === 'keyboard' &&
-            (this.keyEdges.has('KeyQ') || this.keyEdges.has('KeyE') || this.keyEdges.has('Space'))));
+      const curH = useNsGyro ? scaledNsH : scaledRsH;
+      const curV = useNsGyro ? scaledNsV : scaledRsV;
+      const thresh = useNsGyro ? NS_SWING_THRESHOLD_DPS : MOTION_FLICK_BASE_THRESHOLD;
+      const rawOver = Math.max(curH, curV) >= thresh;
+      const kbFlick =
+        st.activeSource === 'keyboard' &&
+        (this.keyEdges.has('KeyQ') || this.keyEdges.has('KeyE') || this.keyEdges.has('Space'));
 
-      if (flickTriggered) {
-        if (allowDualUlt && dualHeld) {
-          dualUltTriggered = true;
-          swingTrigger = {
-            side: 'dual',
-            depth: Math.max(lt, rt),
-            fromMotion: true,
-            fromPeakSample: false,
-            atMs: nowMs,
-          };
+      if (st.motionCooldown <= 0 && !isReadyScreen) {
+        if (kbFlick) {
+          if (this.keyEdges.has('Space') && allowDualUlt) {
+            dualUltTriggered = true;
+            st.motionLastGesture = 'ult';
+            swingTrigger = { side: 'dual', depth: 1.0, fromMotion: true, fromPeakSample: false, atMs: nowMs };
+          } else if (this.keyEdges.has('KeyQ')) {
+            freshSwingEdge = 'left';
+            freshSwingAtMs = nowMs;
+            st.motionLastGesture = 'horiz';
+            swingTrigger = { side: 'left', depth: 0.55, fromMotion: true, fromPeakSample: false, atMs: nowMs };
+          } else {
+            freshSwingEdge = 'right';
+            freshSwingAtMs = nowMs;
+            st.motionLastGesture = 'vert';
+            swingTrigger = { side: 'right', depth: 0.9, fromMotion: true, fromPeakSample: false, atMs: nowMs };
+          }
           st.motionCooldown = MOTION_COOLDOWN_S;
-        } else if (!dualHeld && lt >= 0.25) {
-          freshSwingEdge = 'left';
+        } else if (rawOver && !st.motionPending) {
+          // 首帧开启 35ms 方向峰值采样窗口，同时立刻上报 0ms 精确边沿（保障 180ms 必杀弹反无延迟）
+          st.motionPending = true;
+          st.motionPendingAtMs = nowMs;
+          st.motionPeakHoriz = curH;
+          st.motionPeakVert = curV;
+          st.motionPeakRtHeld = rtHeldForUlt;
+          freshSwingEdge = curV >= curH * 0.92 ? 'right' : 'left';
           freshSwingAtMs = nowMs;
-          swingTrigger = {
-            side: 'left',
-            depth: Math.min(0.62, Math.max(0.32, lt)), // 按住 LT + 横甩默认偏切削/弧线控力
-            fromMotion: true,
-            fromPeakSample: false,
-            atMs: nowMs,
-          };
-          st.motionCooldown = MOTION_COOLDOWN_S;
-        } else if (!dualHeld && rt >= 0.25) {
-          freshSwingEdge = 'right';
-          freshSwingAtMs = nowMs;
-          swingTrigger = {
-            side: 'right',
-            depth: rt >= 0.85 ? 1.0 : Math.max(0.65, rt), // 按住 RT + 横甩偏暴力平击/重扣
-            fromMotion: true,
-            fromPeakSample: false,
-            atMs: nowMs,
-          };
-          st.motionCooldown = MOTION_COOLDOWN_S;
+        } else if (st.motionPending) {
+          if (curH > st.motionPeakHoriz) st.motionPeakHoriz = curH;
+          if (curV > st.motionPeakVert) st.motionPeakVert = curV;
+          if (rtHeldForUlt) st.motionPeakRtHeld = true;
+
+          const done = nowMs - st.motionPendingAtMs >= NS_PEAK_WINDOW_MS || (allowDualUlt && st.motionPeakRtHeld);
+          if (done) {
+            st.motionPending = false;
+            st.motionCooldown = MOTION_COOLDOWN_S;
+            if (allowDualUlt && st.motionPeakRtHeld) {
+              dualUltTriggered = true;
+              st.motionLastGesture = 'ult';
+              swingTrigger = { side: 'dual', depth: 1.0, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
+            } else if (st.motionPeakVert >= st.motionPeakHoriz * 0.92) {
+              const norm = Math.max(0, Math.min(1, (st.motionPeakVert - thresh) / (thresh * 2.0)));
+              const depth = Math.max(0.66, Math.min(1.0, 0.66 + norm * 0.34));
+              st.motionLastGesture = 'vert';
+              swingTrigger = { side: 'right', depth, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
+            } else {
+              st.motionLastGesture = 'horiz';
+              swingTrigger = { side: 'left', depth: 0.54, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
+            }
+          }
         }
+      } else {
+        st.motionPending = false;
       }
     }
 
@@ -615,9 +706,9 @@ export class InputManager {
     st.prevRt = rt;
 
     return {
-      source: st.activeSource,
+      source: useNsGyro ? 'gamepad' : st.activeSource,
       gamepadIndex: pad ? pad.index : -1,
-      gamepadName: pad ? pad.id : st.activeSource === 'keyboard' ? '键盘兜底' : '未连接手柄',
+      gamepadName: useNsGyro ? nsSnap.deviceName : pad ? pad.id : st.activeSource === 'keyboard' ? '键盘兜底' : '未连接手柄',
       rumbleSupported: pad ? this.rumble.isSupported(pad.index) : false,
       ls: rawLs,
       rs: { x: st.smoothRs.x, y: st.smoothRs.y },
@@ -625,9 +716,13 @@ export class InputManager {
       rsFromMouse,
       lsTrail: st.lsTrail.slice(),
       rsTrail: st.rsTrail.slice(),
-      lt,
-      rt,
-      flickSpeed: Math.min(1, st.flickSpeed / (MOTION_FLICK_BASE_THRESHOLD * 1.4)),
+      lt: useNsGyro && nsSnap.zlHeld ? Math.max(lt, 1.0) : lt,
+      rt: useNsGyro && nsSnap.zrHeld ? Math.max(rt, 1.0) : rt,
+      flickSpeed: Math.min(1, st.flickSpeed),
+      motionHorizNorm: Math.min(1, st.motionHorizNorm),
+      motionVertNorm: Math.min(1, st.motionVertNorm),
+      motionLastGesture: st.motionLastGesture,
+      nsGyro: nsSnap,
       motionCalibrated: st.motionCalibrated,
       motionHintVisible:
         controlMode === 'motion' &&

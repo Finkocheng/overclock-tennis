@@ -1,0 +1,395 @@
+import type { NsGyroSnapshot, PlayerIndex } from './types';
+
+// 精简 WebHID 类型声明（避免依赖额外 @types/w3c-web-hid 包）
+interface HIDDeviceFilterLike {
+  vendorId?: number;
+  productId?: number;
+  usagePage?: number;
+  usage?: number;
+}
+
+interface HIDInputReportEventLike {
+  data: DataView;
+  device: HIDDeviceLike;
+  reportId: number;
+}
+
+interface HIDDeviceLike {
+  opened: boolean;
+  vendorId: number;
+  productId: number;
+  productName: string;
+  open(): Promise<void>;
+  close(): Promise<void>;
+  sendReport(reportId: number, data: BufferSource): Promise<void>;
+  addEventListener(type: 'inputreport', listener: (ev: HIDInputReportEventLike) => void): void;
+  removeEventListener(type: 'inputreport', listener: (ev: HIDInputReportEventLike) => void): void;
+}
+
+interface HIDLike {
+  getDevices(): Promise<HIDDeviceLike[]>;
+  requestDevice(options: { filters: HIDDeviceFilterLike[] }): Promise<HIDDeviceLike[]>;
+  addEventListener?(type: 'disconnect', listener: (ev: { device: HIDDeviceLike }) => void): void;
+}
+
+interface NavigatorWithHid extends Navigator {
+  hid?: HIDLike;
+}
+
+// Switch Pro 标准 LSM6DS3 陀螺仪换算系数：±2000 deg/s 对应 16 位有符号整数
+const GYRO_DPS_PER_LSB = 4000 / 65535;
+const CALIB_SAMPLES_TARGET = 90; // 约 0.5 秒（180Hz IMU 帧）
+
+interface SlotState {
+  device: HIDDeviceLike | null;
+  listener: ((ev: HIDInputReportEventLike) => void) | null;
+  subcmdCounter: number;
+  lastReportId: number;
+  packetCountWindow: number;
+  windowStartMs: number;
+  packetRateHz: number;
+  calibrating: boolean;
+  calibrated: boolean;
+  calibSumX: number;
+  calibSumY: number;
+  calibSumZ: number;
+  calibCount: number;
+  biasX: number;
+  biasY: number;
+  biasZ: number;
+  // 最新 IMU 角速度（deg/s，已去零漂）
+  gyroX: number;
+  gyroY: number;
+  gyroZ: number;
+  horizDps: number;
+  vertDps: number;
+  totalDps: number;
+  zlHeld: boolean;
+  zrHeld: boolean;
+  lastUpdateMs: number;
+}
+
+function createEmptySlot(): SlotState {
+  return {
+    device: null,
+    listener: null,
+    subcmdCounter: 0,
+    lastReportId: 0,
+    packetCountWindow: 0,
+    windowStartMs: 0,
+    packetRateHz: 0,
+    calibrating: false,
+    calibrated: false,
+    calibSumX: 0,
+    calibSumY: 0,
+    calibSumZ: 0,
+    calibCount: 0,
+    biasX: 0,
+    biasY: 0,
+    biasZ: 0,
+    gyroX: 0,
+    gyroY: 0,
+    gyroZ: 0,
+    horizDps: 0,
+    vertDps: 0,
+    totalDps: 0,
+    zlHeld: false,
+    zrHeld: false,
+    lastUpdateMs: 0,
+  };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+export class NsGyroManager {
+  private slots: [SlotState, SlotState] = [createEmptySlot(), createEmptySlot()];
+  private disconnectBound = false;
+
+  constructor() {
+    this.bindGlobalDisconnect();
+  }
+
+  private getHid(): HIDLike | null {
+    if (typeof navigator === 'undefined') return null;
+    return (navigator as NavigatorWithHid).hid ?? null;
+  }
+
+  public isSupported(): boolean {
+    return this.getHid() !== null;
+  }
+
+  private bindGlobalDisconnect(): void {
+    const hid = this.getHid();
+    if (!hid || this.disconnectBound || !hid.addEventListener) return;
+    this.disconnectBound = true;
+    hid.addEventListener('disconnect', (ev) => {
+      for (const idx of [0, 1] as PlayerIndex[]) {
+        if (this.slots[idx].device === ev.device) {
+          this.clearSlot(idx);
+        }
+      }
+    });
+  }
+
+  public async tryAutoReconnect(): Promise<void> {
+    const hid = this.getHid();
+    if (!hid) return;
+    try {
+      const devices = await hid.getDevices();
+      const switchDevices = devices.filter((d) => d.vendorId === 0x057e);
+      for (const dev of switchDevices) {
+        if (this.slots[0].device === dev || this.slots[1].device === dev) continue;
+        const targetIdx: PlayerIndex | null = !this.slots[0].device ? 0 : !this.slots[1].device ? 1 : null;
+        if (targetIdx === null) break;
+        await this.attachDevice(targetIdx, dev);
+      }
+    } catch {
+      // 自动重连失败静默降级
+    }
+  }
+
+  public async connect(playerIdx: PlayerIndex, allowAnyHid = false): Promise<{ ok: boolean; message: string }> {
+    const hid = this.getHid();
+    if (!hid) {
+      return { ok: false, message: '当前浏览器不支持 WebHID（请使用桌面版 Chrome 或 Edge）' };
+    }
+    try {
+      const filters: HIDDeviceFilterLike[] = allowAnyHid
+        ? []
+        : [
+            { vendorId: 0x057e, productId: 0x2009 }, // Switch Pro Controller
+            { vendorId: 0x057e }, // 兼容其他 Nintendo NS 模式 VID/PID
+          ];
+      const devices = await hid.requestDevice({ filters });
+      if (!devices || devices.length === 0) {
+        return { ok: false, message: '未选择任何设备' };
+      }
+      const dev = devices[0];
+      await this.disconnect(playerIdx);
+      const otherIdx: PlayerIndex = playerIdx === 0 ? 1 : 0;
+      if (this.slots[otherIdx].device === dev) {
+        await this.disconnect(otherIdx);
+      }
+      await this.attachDevice(playerIdx, dev);
+      return { ok: true, message: `已连接 ${dev.productName || 'NS 手柄'}` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, message: `连接失败：${msg}` };
+    }
+  }
+
+  public async disconnect(playerIdx: PlayerIndex): Promise<void> {
+    const slot = this.slots[playerIdx];
+    const dev = slot.device;
+    this.clearSlot(playerIdx);
+    if (dev && dev.opened) {
+      try {
+        await dev.close();
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+
+  public recalibrate(playerIdx: PlayerIndex): void {
+    const slot = this.slots[playerIdx];
+    slot.calibrating = true;
+    slot.calibrated = false;
+    slot.calibSumX = 0;
+    slot.calibSumY = 0;
+    slot.calibSumZ = 0;
+    slot.calibCount = 0;
+  }
+
+  private clearSlot(playerIdx: PlayerIndex): void {
+    const slot = this.slots[playerIdx];
+    if (slot.device && slot.listener) {
+      try {
+        slot.device.removeEventListener('inputreport', slot.listener);
+      } catch {
+        // ignore
+      }
+    }
+    this.slots[playerIdx] = createEmptySlot();
+  }
+
+  private async attachDevice(playerIdx: PlayerIndex, device: HIDDeviceLike): Promise<void> {
+    const slot = this.slots[playerIdx];
+    slot.device = device;
+    slot.windowStartMs = performance.now();
+    slot.packetCountWindow = 0;
+    slot.calibrating = true;
+    slot.calibrated = false;
+    slot.calibSumX = 0;
+    slot.calibSumY = 0;
+    slot.calibSumZ = 0;
+    slot.calibCount = 0;
+
+    if (!device.opened) {
+      await device.open();
+    }
+
+    const listener = (ev: HIDInputReportEventLike) => {
+      this.handleInputReport(playerIdx, ev);
+    };
+    slot.listener = listener;
+    device.addEventListener('inputreport', listener);
+
+    // 1. USB 有线模式发送 0x80 握手序列（蓝牙连接时若报不支持则静默跳过）
+    await this.trySendUsbHandshake(device);
+
+    // 2. 开启 6 轴 IMU（子命令 0x40 -> 0x01）
+    await this.sendSubcommand(playerIdx, 0x40, [0x01]);
+    await sleepMs(30);
+
+    // 3. 切换至标准全量 60Hz 输入报告（子命令 0x03 -> 0x30，每包内含 3 帧 IMU）
+    await this.sendSubcommand(playerIdx, 0x03, [0x30]);
+    await sleepMs(20);
+  }
+
+  private async trySendUsbHandshake(device: HIDDeviceLike): Promise<void> {
+    for (const cmd of [0x02, 0x03, 0x04]) {
+      try {
+        await device.sendReport(0x80, new Uint8Array([cmd]));
+        await sleepMs(35);
+      } catch {
+        // 蓝牙或无需握手的固件直接跳过
+        break;
+      }
+    }
+  }
+
+  private async sendSubcommand(playerIdx: PlayerIndex, subcmd: number, args: number[]): Promise<void> {
+    const slot = this.slots[playerIdx];
+    const dev = slot.device;
+    if (!dev || !dev.opened) return;
+    // Report ID 0x01 的 data 载荷（不含 Report ID 本身）：[counter, 8B rumble, subcmd, ...args]
+    const payload = new Uint8Array(48);
+    payload[0] = slot.subcmdCounter & 0x0f;
+    slot.subcmdCounter = (slot.subcmdCounter + 1) & 0x0f;
+    // bytes 1..8 保持 0（空震动数据，仅初始化协议，不绕过标准震动通道）
+    payload[9] = subcmd & 0xff;
+    for (let i = 0; i < args.length && 10 + i < payload.length; i++) {
+      payload[10 + i] = args[i] & 0xff;
+    }
+    try {
+      await dev.sendReport(0x01, payload);
+    } catch {
+      // 个别接收器模式拒绝子命令时静默记录，界面通过 packetRateHz=0 提示
+    }
+  }
+
+  private handleInputReport(playerIdx: PlayerIndex, ev: HIDInputReportEventLike): void {
+    const slot = this.slots[playerIdx];
+    if (!slot.device) return;
+    const nowMs = performance.now();
+    slot.lastReportId = ev.reportId;
+    slot.lastUpdateMs = nowMs;
+
+    slot.packetCountWindow++;
+    const elapsed = nowMs - slot.windowStartMs;
+    if (elapsed >= 400) {
+      slot.packetRateHz = Math.round((slot.packetCountWindow * 1000) / elapsed);
+      slot.packetCountWindow = 0;
+      slot.windowStartMs = nowMs;
+    }
+
+    // 标准 0x30 全量输入报告（WebHID event.data 不含 byte 0 的 Report ID）
+    // byte 2: 右侧按键 (0x40=ZR, 0x80=R)
+    // byte 4: 左侧按键 (0x40=ZL, 0x80=L)
+    // byte 12..47: 连续 3 帧 12 字节 IMU 数据 (accel XYZ + gyro XYZ, int16 LE)
+    if (ev.reportId !== 0x30) return;
+    const d = ev.data;
+    if (d.byteLength < 48) return;
+
+    const rightBtns = d.getUint8(2);
+    const leftBtns = d.getUint8(4);
+    slot.zrHeld = (rightBtns & 0x40) !== 0;
+    slot.zlHeld = (leftBtns & 0x40) !== 0;
+
+    let maxHoriz = 0;
+    let maxVert = 0;
+    let maxTotal = 0;
+    let lastGx = 0;
+    let lastGy = 0;
+    let lastGz = 0;
+
+    for (let s = 0; s < 3; s++) {
+      const off = 12 + s * 12;
+      const rawGx = d.getInt16(off + 6, true) * GYRO_DPS_PER_LSB;
+      const rawGy = d.getInt16(off + 8, true) * GYRO_DPS_PER_LSB;
+      const rawGz = d.getInt16(off + 10, true) * GYRO_DPS_PER_LSB;
+
+      if (slot.calibrating) {
+        const mag = Math.hypot(rawGx, rawGy, rawGz);
+        if (mag < 28) {
+          slot.calibSumX += rawGx;
+          slot.calibSumY += rawGy;
+          slot.calibSumZ += rawGz;
+          slot.calibCount++;
+          if (slot.calibCount >= CALIB_SAMPLES_TARGET) {
+            slot.biasX = slot.calibSumX / slot.calibCount;
+            slot.biasY = slot.calibSumY / slot.calibCount;
+            slot.biasZ = slot.calibSumZ / slot.calibCount;
+            slot.calibrating = false;
+            slot.calibrated = true;
+          }
+        }
+      }
+
+      const gx = rawGx - slot.biasX;
+      const gy = rawGy - slot.biasY;
+      const gz = rawGz - slot.biasZ;
+
+      // 左右甩（Yaw + 部分 Roll，适应平握或斜握挥拍） vs 上下甩（Pitch）
+      const horiz = Math.hypot(gz, gy * 0.65);
+      const vert = Math.abs(gx);
+      const total = Math.hypot(gx, gy, gz);
+
+      if (horiz > maxHoriz) maxHoriz = horiz;
+      if (vert > maxVert) maxVert = vert;
+      if (total > maxTotal) maxTotal = total;
+      lastGx = gx;
+      lastGy = gy;
+      lastGz = gz;
+    }
+
+    slot.gyroX = lastGx;
+    slot.gyroY = lastGy;
+    slot.gyroZ = lastGz;
+    // 取本包 3 帧峰值并做温和衰减，兼顾瞬时挥拍捕捉与仪表显示可读性
+    slot.horizDps = Math.max(maxHoriz, slot.horizDps * 0.55);
+    slot.vertDps = Math.max(maxVert, slot.vertDps * 0.55);
+    slot.totalDps = Math.max(maxTotal, slot.totalDps * 0.55);
+  }
+
+  public getSnapshot(playerIdx: PlayerIndex): NsGyroSnapshot {
+    const slot = this.slots[playerIdx];
+    const nowMs = performance.now();
+    const fresh = slot.device !== null && nowMs - slot.lastUpdateMs < 1200;
+    // 若长时间无新包，角速度缓慢归零
+    if (!fresh) {
+      slot.horizDps *= 0.7;
+      slot.vertDps *= 0.7;
+      slot.totalDps *= 0.7;
+      if (nowMs - slot.lastUpdateMs > 1500) slot.packetRateHz = 0;
+    }
+    return {
+      supported: this.isSupported(),
+      connected: slot.device !== null,
+      deviceName: slot.device ? slot.device.productName || 'NS Pro 手柄' : '',
+      lastReportId: slot.lastReportId,
+      packetRateHz: slot.packetRateHz,
+      calibrating: slot.calibrating,
+      calibrated: slot.calibrated,
+      horizDps: slot.horizDps,
+      vertDps: slot.vertDps,
+      totalDps: slot.totalDps,
+      zlHeld: slot.zlHeld,
+      zrHeld: slot.zrHeld,
+      lastUpdateMs: slot.lastUpdateMs,
+    };
+  }
+}

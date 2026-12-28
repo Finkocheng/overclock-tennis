@@ -87,6 +87,10 @@ export class UIManager {
     else if (action === 'ctrl-motion') this.game.setControlMode(idx, 'motion');
     else if (action === 'ready-toggle') this.game.togglePlayerReady(idx);
     else if (action === 'skip-calib') this.game.skipMotionCalibration(idx);
+    else if (action === 'ns-connect') void this.game.connectNsGyro(idx, false);
+    else if (action === 'ns-connect-any') void this.game.connectNsGyro(idx, true);
+    else if (action === 'ns-disconnect') void this.game.disconnectNsGyro(idx);
+    else if (action === 'ns-recalib') this.game.recalibrateNsGyro(idx);
     else if (action === 'start-now') this.game.startMatch();
     else if (action === 'pick-chip') this.game.pickChip(idx, target.dataset.chip as ChipId);
     else if (action === 'rematch') this.game.startMatch();
@@ -121,7 +125,9 @@ export class UIManager {
       return `home|${state.muted ? 1 : 0}|${state.homeCursor}`;
     }
     if (state.screen === 'ready') {
-      return `ready|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${modelsKey}`;
+      const ns0 = p0.input.nsGyro;
+      const ns1 = p1.input.nsGyro;
+      return `ready|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${ns0?.connected ? 1 : 0}${ns0?.calibrated ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${ns1?.connected ? 1 : 0}${ns1?.calibrated ? 1 : 0}|${modelsKey}`;
     }
     if (state.screen === 'playing') {
       const t = state.tutorial;
@@ -175,7 +181,7 @@ export class UIManager {
             <div><b>3</b> LT 青蓝切削生冰</div>
             <div><b>4</b> RT 满程踩底暴扣</div>
             <div><b>5</b> 极窄窗口反制必杀</div>
-            <div><b>6</b> 第一视角超频必杀</div>
+            <div><b>6</b> 第三人称超频必杀</div>
           </div>
           <div class="ob-actions">
             <button class="btn-primary ${state.onboardingCursor === 0 ? 'focused' : ''}" data-action="start-tutorial">
@@ -219,7 +225,7 @@ export class UIManager {
         </div>
         <div class="home-hero">
           <h1 class="home-title">超频网球</h1>
-          <p class="home-sub">RS 2D 落点光标 · 极窄窗口反制必杀 · 第一视角必杀演出 · 乱斗卡牌叠加</p>
+          <p class="home-sub">RS 2D 落点光标 · 极窄窗口反制必杀 · 第三人称必杀特写 · 乱斗卡牌叠加</p>
           <div class="home-cta-row three-col">
             <button class="btn-primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
               <span class="btn-big">单人挑战</span>
@@ -294,18 +300,41 @@ export class UIManager {
         </div>
         ${
           showCalib
-            ? `<div class="calib-box ${p.input.motionCalibrated ? 'ok' : ''}">
-                <div class="calib-top">
-                  <span>${p.input.motionCalibrated ? '体感校准已通过' : '左右轻甩手柄激活体感'}</span>
-                  ${!p.input.motionCalibrated ? `<button class="btn-link" data-action="skip-calib" data-player="${idx}">跳过校准</button>` : ''}
-                </div>
-                <div class="calib-bar"><div id="calib-fill-${idx}" class="calib-fill" style="width:${p.input.motionCalibrated ? 100 : pctFlick}%"></div></div>
-                ${
-                  p.input.motionHintVisible
-                    ? `<div class="calib-hint">请先在手柄或驱动中开启「全局体感映射右摇杆（常驻生效，不要设为仅按 LT 激活）」</div>`
-                    : ''
-                }
-              </div>`
+            ? (() => {
+                const ns = p.input.nsGyro;
+                const nsConnected = !!ns?.connected;
+                const nsSupported = ns ? ns.supported : this.game.isNsGyroSupported();
+                const pctH = Math.round((p.input.motionHorizNorm ?? 0) * 100);
+                const pctV = Math.round((p.input.motionVertNorm ?? 0) * 100);
+                return `<div class="calib-box ${p.input.motionCalibrated || nsConnected ? 'ok' : ''}">
+                  <div class="calib-top">
+                    <span>${nsConnected ? `NS 原生陀螺仪已连接` : p.input.motionCalibrated ? '体感校准已通过' : '连接 NS 陀螺仪或轻甩激活'}</span>
+                    ${!p.input.motionCalibrated && !nsConnected ? `<button class="btn-link" data-action="skip-calib" data-player="${idx}">跳过校准</button>` : ''}
+                  </div>
+                  <div class="ns-gyro-row">
+                    ${
+                      nsConnected
+                        ? `<span id="ns-stat-${idx}" class="ns-stat ok">0x${(ns?.lastReportId ?? 0).toString(16)} · ${ns?.packetRateHz ?? 0}Hz${ns?.calibrating ? ' · 归零中' : ''}</span>
+                           <button class="ns-btn" data-action="ns-recalib" data-player="${idx}">归零</button>
+                           <button class="ns-btn" data-action="ns-disconnect" data-player="${idx}">断开</button>`
+                        : nsSupported
+                          ? `<button class="ns-btn primary" data-action="ns-connect" data-player="${idx}">连接 NS 原生陀螺仪</button>
+                             <button class="ns-btn" data-action="ns-connect-any" data-player="${idx}">兼容搜索</button>`
+                          : `<span class="ns-stat warn">浏览器不支持 WebHID（用桌面 Chrome/Edge 可启原生陀螺仪）</span>`
+                    }
+                  </div>
+                  <div class="calib-axes">
+                    <div class="calib-axis"><em>左右甩·切削</em><div class="calib-bar"><div id="calib-h-${idx}" class="calib-fill cyan" style="width:${pctH}%"></div></div></div>
+                    <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
+                  </div>
+                  <div class="calib-rule">左右甩 = 青蓝高弧 · 上下甩 = 扣杀 · 按住 RT/ZR 甩 = 满能必杀</div>
+                  ${
+                    !nsConnected && p.input.motionHintVisible
+                      ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
+                      : ''
+                  }
+                </div>`;
+              })()
             : ''
         }
       </div>
@@ -384,6 +413,16 @@ export class UIManager {
       if (fillEl) {
         fillEl.style.width = `${p.input.motionCalibrated ? 100 : Math.round(p.input.flickSpeed * 100)}%`;
       }
+      const hEl = document.getElementById(`calib-h-${idx}`);
+      if (hEl) hEl.style.width = `${Math.round((p.input.motionHorizNorm ?? 0) * 100)}%`;
+      const vEl = document.getElementById(`calib-v-${idx}`);
+      if (vEl) vEl.style.width = `${Math.round((p.input.motionVertNorm ?? 0) * 100)}%`;
+      const nsStatEl = document.getElementById(`ns-stat-${idx}`);
+      if (nsStatEl && p.input.nsGyro) {
+        const ns = p.input.nsGyro;
+        const txt = `0x${ns.lastReportId.toString(16)} · ${ns.packetRateHz}Hz${ns.calibrating ? ' · 归零中' : ns.zrHeld ? ' · RT蓄必杀' : ''}`;
+        if (nsStatEl.textContent !== txt) nsStatEl.textContent = txt;
+      }
     }
   }
 
@@ -425,7 +464,7 @@ export class UIManager {
         ${
           p.controlMode === 'motion'
             ? `<div class="motion-row">
-                <span>甩动</span>
+                <span id="hw-fl-lbl-${idx}">${p.input.nsGyro?.connected ? 'NS' : '甩动'}</span>
                 <div class="trig-bar"><div id="hw-fl-fill-${idx}" class="trig-fill motion" style="width:0%"></div></div>
                 <input type="range" min="0.5" max="2.0" step="0.1" value="${p.motionSensitivity.toFixed(1)}" data-action="sens-slider" data-player="${idx}" />
                 <em id="hw-sens-${idx}">${p.motionSensitivity.toFixed(1)}×</em>
@@ -534,7 +573,7 @@ export class UIManager {
           <button class="btn-tiny" data-action="skip-tutorial">回首页</button>
         </div>
       </div>
-      <div class="practice-hint">RS/IJKL 2D落点光标 · LT/Q 青蓝切削 · RT/E 低平暴扣 · 精确时机单按反制必杀 · 满能 LT+RT 第一视角必杀 · LB/RB 换角色</div>
+      <div class="practice-hint">RS/IJKL 2D落点光标 · LT/Q 青蓝切削 · RT/E 低平暴扣 · 精确时机单按反制必杀 · 满能 LT+RT 必杀特写 · LB/RB 换角色</div>
     `;
   }
 
@@ -549,7 +588,7 @@ export class UIManager {
           <div class="fpv-bar top"></div>
           <div class="fpv-speedlines"></div>
           <div id="fpv-badge" class="fpv-badge">
-            <span id="fpv-tag">第一视角必杀特写</span>
+            <span id="fpv-tag">超频必杀特写</span>
             <strong id="fpv-name"></strong>
             <small>推动 RS / 鼠标精调 2D 落点</small>
           </div>
@@ -652,7 +691,7 @@ export class UIManager {
         if (nameEl) nameEl.textContent = spec.ultName;
         const tagEl = document.getElementById('fpv-tag');
         if (tagEl) {
-          tagEl.textContent = cin.phase === 'release' ? '⚡ 必杀发射！' : `${spec.name} · 第一视角特写`;
+          tagEl.textContent = cin.phase === 'release' ? '⚡ 必杀发射！' : `${spec.name} · 超频必杀特写`;
         }
       } else {
         fpvEl.style.display = 'none';

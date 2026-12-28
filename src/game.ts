@@ -701,6 +701,36 @@ export class GameController {
     this.emitHud();
   }
 
+  public isNsGyroSupported(): boolean {
+    return this.inputMgr.isNsGyroSupported();
+  }
+
+  public async connectNsGyro(idx: PlayerIndex, allowAnyHid = false): Promise<void> {
+    this.audio.unlock();
+    const res = await this.inputMgr.connectNsGyro(idx, allowAnyHid);
+    if (res.ok) {
+      this.audio.playCalibrateOk();
+      this.setControlMode(idx, 'motion');
+      this.showBanner(`🎮 P${idx + 1} ${res.message}（180Hz 原生陀螺仪）`, '#22c55e', 1.8);
+    } else {
+      this.showBanner(`⚠️ ${res.message}`, '#f59e0b', 2.4);
+    }
+    this.emitHud();
+  }
+
+  public async disconnectNsGyro(idx: PlayerIndex): Promise<void> {
+    await this.inputMgr.disconnectNsGyro(idx);
+    this.audio.playUiSelect();
+    this.emitHud();
+  }
+
+  public recalibrateNsGyro(idx: PlayerIndex): void {
+    this.inputMgr.recalibrateNsGyro(idx);
+    this.audio.playUiSelect();
+    this.showBanner(`已开始 P${idx + 1} 陀螺仪静置归零（保持静止约 0.5 秒）`, '#38bdf8', 1.5);
+    this.emitHud();
+  }
+
   public toggleMute(): void {
     this.audio.unlock();
     this.audio.toggleMute();
@@ -1111,28 +1141,10 @@ export class GameController {
     const isSplit =
       this.playMode === '2p' &&
       (this.screen === 'ready' || this.screen === 'playing' || this.screen === 'chip_select' || this.screen === 'match_over');
-    // 2P 分屏逐相机隐藏第一视角必杀施放方本体，确保对手视角始终能看到完整 3D 角色与动作
-    const cin = this.ultCinematic;
-    const hideOwnerForCam = (camIdx: 0 | 1): void => {
-      if (!cin || !cin.active) {
-        this.players[0].rig.setFpvBodyHidden(false);
-        this.players[1].rig.setFpvBodyHidden(false);
-        return;
-      }
-      const isHumanOwner = !(this.playMode === '1p' && cin.owner === 1);
-      const inFpvPhase =
-        (cin.phase === 'intro' && cin.timer >= ULT_INTRO_S * 0.58) ||
-        cin.phase === 'channel' ||
-        cin.phase === 'release';
-      const hideThisOwner = isHumanOwner && inFpvPhase && camIdx === cin.owner;
-      this.players[0].rig.setFpvBodyHidden(hideThisOwner && cin.owner === 0);
-      this.players[1].rig.setFpvBodyHidden(hideThisOwner && cin.owner === 1);
-    };
-    const restoreBodies = (): void => {
-      this.players[0].rig.setFpvBodyHidden(false);
-      this.players[1].rig.setFpvBodyHidden(false);
-    };
-    this.sceneMgr.renderFrame(isSplit, this.cam1, this.cam2, hideOwnerForCam, restoreBodies);
+    // 第三人称必杀特写全程保持双方完整 3D 角色可见
+    this.players[0].rig.setFpvBodyHidden(false);
+    this.players[1].rig.setFpvBodyHidden(false);
+    this.sceneMgr.renderFrame(isSplit, this.cam1, this.cam2);
 
     this.hudEmitAccum += rawDt;
     if (this.hudEmitAccum >= 0.05) {
@@ -3155,13 +3167,17 @@ export class GameController {
     }
   }
 
-  // 计算施放方第一视角特写镜头位姿（眼/肩位直视球网与对方半场 2D 光标）
+  // 第三人称电影级必杀特写镜头（后侧斜角拉近聚能 + 发射瞬间过肩动态推拉，完整展示 3D 角色动作）
   private computeFpvTarget(owner: FighterState, releasePush: number, outPos: THREE.Vector3, outLook: THREE.Vector3): void {
     const fwd = owner.idx === 0 ? -1 : 1;
-    outPos.set(owner.x, 1.62 - releasePush * 0.05, owner.z - fwd * (0.35 - releasePush * 0.22));
-    const lookX = THREE.MathUtils.lerp(owner.x * 0.35, owner.aimX, 0.62);
-    const lookZ = THREE.MathUtils.lerp(fwd * 4.5, owner.aimZ, 0.65);
-    outLook.set(lookX, 1.02, lookZ);
+    const sideSign = owner.x >= 0 ? -1 : 1;
+    const sideOffset = sideSign * (2.25 - releasePush * 1.15);
+    const backDist = 3.85 + releasePush * 1.15;
+    const camY = 1.48 + releasePush * 0.62;
+    outPos.set(owner.x + sideOffset, camY, owner.z - fwd * backDist);
+    const lookX = THREE.MathUtils.lerp(owner.x, owner.aimX, 0.28 + releasePush * 0.16);
+    const lookZ = THREE.MathUtils.lerp(owner.z + fwd * 1.8, owner.aimZ, 0.34 + releasePush * 0.22);
+    outLook.set(lookX, 1.06, lookZ);
   }
 
   private updateCameras(dt: number): void {
@@ -3219,30 +3235,30 @@ export class GameController {
           cam.position.y += sy * 0.35;
           const look = this.tmpVec.lerpVectors(cin.startCamLook, this.tmpCamLook, ease);
           cam.lookAt(look);
-          cam.fov = THREE.MathUtils.lerp(cin.startCamFov, 63, ease);
+          cam.fov = THREE.MathUtils.lerp(cin.startCamFov, 42, ease);
           return;
         }
         if (cin.phase === 'channel') {
           const channelDur = cin.fromMotion ? ULT_CHANNEL_MOTION_S : ULT_CHANNEL_STICK_S;
           const prog = Math.min(1, cin.timer / channelDur);
-          this.computeFpvTarget(p, prog * 0.25, this.tmpCamPos, this.tmpCamLook);
-          const jitter = 0.025 + prog * 0.03;
+          this.computeFpvTarget(p, prog * 0.22, this.tmpCamPos, this.tmpCamLook);
+          const jitter = 0.02 + prog * 0.025;
           cam.position.set(
             this.tmpCamPos.x + (Math.random() - 0.5) * jitter,
             this.tmpCamPos.y + (Math.random() - 0.5) * jitter,
             this.tmpCamPos.z,
           );
           cam.lookAt(this.tmpCamLook);
-          cam.fov = THREE.MathUtils.lerp(63, 57, prog);
+          cam.fov = THREE.MathUtils.lerp(42, 37, prog);
           return;
         }
         if (cin.phase === 'release') {
           const prog = Math.min(1, cin.timer / ULT_RELEASE_S);
           const punch = Math.sin(prog * Math.PI);
           this.computeFpvTarget(p, 0.35 + punch * 0.65, this.tmpCamPos, this.tmpCamLook);
-          cam.position.set(this.tmpCamPos.x + sx * 0.6, this.tmpCamPos.y + sy * 0.6, this.tmpCamPos.z);
+          cam.position.set(this.tmpCamPos.x + sx * 0.45, this.tmpCamPos.y + sy * 0.45, this.tmpCamPos.z);
           cam.lookAt(this.tmpCamLook);
-          cam.fov = 60 + punch * 11;
+          cam.fov = 42 + punch * 13;
           return;
         }
         // recover：第一视角平滑退回标准对局俯视角

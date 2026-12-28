@@ -462,6 +462,79 @@ input {
   color: #166534;
 }
 
+.ns-gyro-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+
+.ns-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ns-btn.primary {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.ns-stat {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.ns-stat.ok {
+  color: #15803d;
+}
+
+.ns-stat.warn {
+  color: #b45309;
+}
+
+.calib-axes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.calib-axis {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.calib-axis em {
+  font-style: normal;
+  font-size: 10px;
+  color: #475569;
+  font-weight: 700;
+}
+
+.calib-fill.cyan {
+  background: #0ea5e9;
+}
+
+.calib-fill.orange {
+  background: #f55b00;
+}
+
+.calib-rule {
+  margin-top: 4px;
+  font-size: 10px;
+  color: #334155;
+  font-weight: 700;
+}
+
 .calib-top {
   display: flex;
   justify-content: space-between;
@@ -553,8 +626,8 @@ input {
   position: absolute;
   left: 0;
   right: 0;
-  height: 9%;
-  background: linear-gradient(180deg, rgba(2, 6, 15, 0.94), rgba(2, 6, 15, 0.72));
+  height: 10.5%;
+  background: linear-gradient(180deg, rgba(2, 6, 15, 0.96), rgba(2, 6, 15, 0.88));
 }
 
 .fpv-bar.top {
@@ -574,7 +647,7 @@ input {
     repeating-conic-gradient(
       from 0deg at 50% 50%,
       rgba(255, 255, 255, 0) 0deg 5deg,
-      rgba(255, 255, 255, 0.24) 5deg 6.4deg,
+      rgba(255, 255, 255, 0.36) 5deg 6.4deg,
       rgba(255, 255, 255, 0) 6.4deg 13deg
     ),
     radial-gradient(
