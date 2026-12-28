@@ -38,6 +38,7 @@ export class UIManager {
   private root: HTMLElement;
   private game: GameController;
   private lastStructKey = '';
+  private lastCalloutId = -1;
   private boundClick = false;
 
   constructor(root: HTMLElement, game: GameController) {
@@ -78,6 +79,9 @@ export class UIManager {
     else if (action === 'rematch') this.game.startMatch();
     else if (action === 'back-ready') this.game.enterReady(this.game.getPlayMode());
     else if (action === 'mute') this.game.toggleMute();
+    else if (action === 'pause-toggle') this.game.togglePause();
+    else if (action === 'pause-resume') this.game.resumeMatch();
+    else if (action === 'pause-restart') this.game.startMatch();
   };
 
   private onInput = (e: Event): void => {
@@ -98,7 +102,7 @@ export class UIManager {
       return `ready|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${modelsKey}`;
     }
     if (state.screen === 'playing') {
-      return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}`;
+      return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}`;
     }
     if (state.screen === 'chip_select') {
       return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}`;
@@ -155,6 +159,7 @@ export class UIManager {
             <span>移动：WASD</span>
             <span>控力：Q / E</span>
             <span>格挡/必杀：空格</span>
+            <span>暂停：Start / Esc</span>
           </div>
         </div>
       </div>
@@ -180,7 +185,7 @@ export class UIManager {
     return `
       <div class="ready-card ${p.ready ? 'is-ready' : ''}" style="--accent:${spec.accentHex}">
         <div class="rc-head">
-          <span class="rc-tag">P${idx + 1} ${idx === 0 ? '左侧/下方' : '右侧/对面'}</span>
+          <span class="rc-tag">P${idx + 1} ${idx === 0 ? '左侧/下方' : '右侧/对面'} · <b>${spec.name}</b></span>
           <span id="rc-src-${idx}" class="rc-src">${p.input.source === 'gamepad' ? '手柄已接入' : '键盘兜底'}</span>
         </div>
         <div class="rc-char-row">
@@ -194,13 +199,17 @@ export class UIManager {
           }).join('')}
         </div>
         <div class="rc-info">
-          <div class="rc-title">${spec.name} · <span>${spec.roleTag}</span></div>
           <p><strong>${spec.passiveName}：</strong>${spec.passiveShort}</p>
           <p><strong>${spec.ultName}：</strong>${spec.ultShort}</p>
         </div>
-        <div class="rc-mode-row">
-          <button class="mode-pill ${p.controlMode === 'stick' ? 'active' : ''}" data-action="ctrl-stick" data-player="${idx}">摇杆模式</button>
-          <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感模式</button>
+        <div class="rc-bottom-row">
+          <div class="rc-mode-row">
+            <button class="mode-pill ${p.controlMode === 'stick' ? 'active' : ''}" data-action="ctrl-stick" data-player="${idx}">摇杆</button>
+            <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感</button>
+          </div>
+          <button class="btn-ready ${p.ready ? 'ready-on' : ''}" data-action="ready-toggle" data-player="${idx}">
+            ${p.ready ? '已准备（取消）' : '确认准备 (A)'}
+          </button>
         </div>
         ${
           showCalib
@@ -218,17 +227,19 @@ export class UIManager {
               </div>`
             : ''
         }
-        <button class="btn-ready ${p.ready ? 'ready-on' : ''}" data-action="ready-toggle" data-player="${idx}">
-          ${p.ready ? '已准备（点击取消）' : '确认准备 (A 键 / Enter)'}
-        </button>
       </div>
     `;
   }
 
   private buildReady(state: GameHUDState): void {
     const scoreOpts = state.ruleset === 'classic' ? [5, 7] : [7, 9];
+    const is2p = state.playMode === '2p';
+    const p0Spec = CHARACTERS[state.players[0].charId];
+    const p1Spec = CHARACTERS[state.players[1].charId];
+
     this.root.innerHTML = `
       <div class="overlay ready-overlay">
+        ${is2p ? '<div class="split-divider"></div>' : ''}
         <div class="ready-topbar">
           <button class="btn-ghost" data-action="home">← 返回首页</button>
           <div class="switch-group">
@@ -243,7 +254,7 @@ export class UIManager {
               .join('')}
           </div>
           ${
-            state.playMode === '1p'
+            !is2p
               ? `<div class="switch-group">
                   ${AI_ORDER.map(
                     (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
@@ -254,9 +265,26 @@ export class UIManager {
           <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
         </div>
 
-        <div class="ready-cards ${state.playMode === '2p' ? 'two-col' : 'one-col'}">
+        <div class="ready-stage-badges ${is2p ? 'two-col' : 'one-col'}">
+          <div class="stage-nameplate" style="--accent:${p0Spec.accentHex}">
+            <span class="np-player">P1</span>
+            <strong>${p0Spec.name}</strong>
+            <small>${p0Spec.roleTag}</small>
+          </div>
+          ${
+            is2p
+              ? `<div class="stage-nameplate" style="--accent:${p1Spec.accentHex}">
+                  <span class="np-player p2">P2</span>
+                  <strong>${p1Spec.name}</strong>
+                  <small>${p1Spec.roleTag}</small>
+                </div>`
+              : ''
+          }
+        </div>
+
+        <div class="ready-cards ${is2p ? 'two-col' : 'one-col'}">
           ${this.renderReadyCard(state.players[0], 0, state)}
-          ${state.playMode === '2p' ? this.renderReadyCard(state.players[1], 1, state) : ''}
+          ${is2p ? this.renderReadyCard(state.players[1], 1, state) : ''}
         </div>
       </div>
     `;
@@ -327,6 +355,37 @@ export class UIManager {
     `;
   }
 
+  private renderPauseOverlay(state: GameHUDState): string {
+    const items: Array<{ label: string; action: string }> = [
+      { label: '继续对局', action: 'pause-resume' },
+      { label: '重开本局', action: 'pause-restart' },
+      { label: '返回选人', action: 'back-ready' },
+      { label: '返回首页', action: 'home' },
+    ];
+    return `
+      <div class="overlay pause-overlay">
+        <div class="pause-card">
+          <div class="pause-head">
+            <span class="badge-brand">已暂停</span>
+            <h2>超频网球</h2>
+          </div>
+          <div class="pause-actions">
+            ${items
+              .map(
+                (it, idx) => `
+                  <button class="pause-btn ${state.pauseCursor === idx ? 'focused' : ''}" data-action="${it.action}">
+                    ${it.label}
+                  </button>
+                `,
+              )
+              .join('')}
+          </div>
+          <div class="pause-hint">方向键 / 摇杆上下选择 · A / Enter 确认 · Start / Esc 继续</div>
+        </div>
+      </div>
+    `;
+  }
+
   private buildPlaying(state: GameHUDState): void {
     const isSplit = state.playMode === '2p';
     this.root.innerHTML = `
@@ -334,7 +393,10 @@ export class UIManager {
         ${isSplit ? '<div class="split-divider"></div>' : ''}
         <div id="ult-alert" class="ult-alert" style="display:none"><span>准备格挡！(LT + RT)</span></div>
         <div class="score-topbar">
-          <button class="btn-tiny" data-action="home">首页</button>
+          <div class="top-left-tools">
+            <button class="btn-tiny" data-action="pause-toggle">暂停</button>
+            <button class="btn-tiny" data-action="home">首页</button>
+          </div>
           <div class="score-pill">
             <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
             <span class="sc-mid">
@@ -350,8 +412,16 @@ export class UIManager {
         </div>
         <div id="bomb-timer" class="bomb-timer" style="display:none"></div>
         <div id="event-banner" class="event-banner" style="display:none"></div>
+        <div id="hit-callout" class="hit-callout" style="display:none">
+          <div id="callout-main" class="callout-main"></div>
+          <div id="callout-sub" class="callout-sub"></div>
+        </div>
+        <div id="first-tip" class="first-match-tip" style="display:none">
+          LT/RT 捏住控力 · LT+RT 格挡/必杀 · Start/Esc 暂停
+        </div>
         ${this.renderHudWidget(state.players[0], 0)}
         ${isSplit || !state.players[1].isAi ? this.renderHudWidget(state.players[1], 1) : ''}
+        ${state.paused ? this.renderPauseOverlay(state) : ''}
       </div>
     `;
     this.patchPlaying(state);
@@ -400,6 +470,46 @@ export class UIManager {
         bannerEl.style.color = state.bannerColor;
       } else {
         bannerEl.style.display = 'none';
+      }
+    }
+
+    // 线性扳机大字爆评（原地更新，不销毁按钮 DOM）
+    const calloutEl = document.getElementById('hit-callout');
+    if (calloutEl) {
+      if (state.callout && state.callout.remaining > 0) {
+        const c = state.callout;
+        calloutEl.style.display = 'flex';
+        const mainEl = document.getElementById('callout-main');
+        const subEl = document.getElementById('callout-sub');
+        if (mainEl) {
+          mainEl.textContent = c.text;
+          mainEl.style.color = c.color;
+        }
+        if (subEl) {
+          subEl.textContent = c.subText;
+        }
+        calloutEl.style.background = c.accentBg;
+        const fadeRatio = Math.min(1, c.remaining / 0.22);
+        calloutEl.style.opacity = fadeRatio.toFixed(2);
+        if (c.id !== this.lastCalloutId) {
+          this.lastCalloutId = c.id;
+          calloutEl.classList.remove('pop');
+          void calloutEl.offsetWidth;
+          calloutEl.classList.add('pop');
+        }
+      } else {
+        calloutEl.style.display = 'none';
+      }
+    }
+
+    // 首次进局 3 秒极简操作提示条
+    const tipEl = document.getElementById('first-tip');
+    if (tipEl) {
+      if (state.showFirstMatchTip && state.firstMatchTipOpacity > 0.01) {
+        tipEl.style.display = 'block';
+        tipEl.style.opacity = state.firstMatchTipOpacity.toFixed(2);
+      } else {
+        tipEl.style.display = 'none';
       }
     }
 

@@ -17,12 +17,15 @@ interface PerPlayerInputState {
   prevB: boolean;
   prevLB: boolean;
   prevRB: boolean;
+  prevStart: boolean;
   prevDpadL: boolean;
   prevDpadR: boolean;
   prevDpadU: boolean;
   prevDpadD: boolean;
   prevLsNavL: boolean;
   prevLsNavR: boolean;
+  prevLsNavU: boolean;
+  prevLsNavD: boolean;
   prevRsX: number;
   smoothRs: Vec2;
   lsTrail: Vec2[];
@@ -54,12 +57,15 @@ function createInitialState(): PerPlayerInputState {
     prevB: false,
     prevLB: false,
     prevRB: false,
+    prevStart: false,
     prevDpadL: false,
     prevDpadR: false,
     prevDpadU: false,
     prevDpadD: false,
     prevLsNavL: false,
     prevLsNavR: false,
+    prevLsNavU: false,
+    prevLsNavD: false,
     prevRsX: 0,
     smoothRs: { x: 0, y: 0 },
     lsTrail: [],
@@ -177,6 +183,7 @@ export class InputManager {
     let bNow = false;
     let lbNow = false;
     let rbNow = false;
+    let startNow = false;
     let dpadL = false;
     let dpadR = false;
     let dpadU = false;
@@ -203,13 +210,14 @@ export class InputManager {
       bNow = !!pad.buttons[1]?.pressed;
       lbNow = !!pad.buttons[4]?.pressed;
       rbNow = !!pad.buttons[5]?.pressed;
+      startNow = !!pad.buttons[9]?.pressed;
       dpadU = !!pad.buttons[12]?.pressed;
       dpadD = !!pad.buttons[13]?.pressed;
       dpadL = !!pad.buttons[14]?.pressed;
       dpadR = !!pad.buttons[15]?.pressed;
     }
 
-    // 键盘兜底（仅无真实手柄活动时补充或叠加上输入）
+    // 键盘兜底（仅无真实手柄活动时补充或叠加输入）
     let kbActive = false;
     if (idx === 0) {
       const mx = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
@@ -257,12 +265,13 @@ export class InputManager {
       }
       if (this.keys.has('Escape') || this.keyEdges.has('Escape')) {
         bNow = true;
+        startNow = true;
         kbActive = true;
       }
       if (this.keyEdges.has('ArrowLeft') || this.keyEdges.has('KeyA')) dpadL = true;
       if (this.keyEdges.has('ArrowRight') || this.keyEdges.has('KeyD')) dpadR = true;
-      if (this.keyEdges.has('ArrowUp')) dpadU = true;
-      if (this.keyEdges.has('ArrowDown')) dpadD = true;
+      if (this.keyEdges.has('ArrowUp') || this.keyEdges.has('KeyW')) dpadU = true;
+      if (this.keyEdges.has('ArrowDown') || this.keyEdges.has('KeyS')) dpadD = true;
       if (this.keyEdges.has('KeyZ')) lbNow = true;
       if (this.keyEdges.has('KeyC')) rbNow = true;
     } else if (!pad) {
@@ -322,7 +331,6 @@ export class InputManager {
 
     if (controlMode === 'motion' && isReadyScreen) {
       st.motionActiveSeconds += dt;
-      // 准备页校准：横向快速甩动或按键盘 Space/Enter 辅助校准
       if (!st.motionCalibrated && (scaledFlick > MOTION_FLICK_BASE_THRESHOLD * 0.72 || (st.activeSource === 'keyboard' && this.keyEdges.has('KeyF')))) {
         st.motionCalibrated = true;
         if (pad) this.rumble.trigger(pad.index, 'lightTap', 0.9);
@@ -331,31 +339,39 @@ export class InputManager {
       st.motionActiveSeconds = 0;
     }
 
-    // 边沿检测（合并左摇杆左右越阈边沿，方便菜单拨动切换）
+    // 边沿检测（合并左摇杆四向越阈边沿，方便菜单与暂停项切换）
     const lsNavL = rawLs.x < -0.55;
     const lsNavR = rawLs.x > 0.55;
+    const lsNavU = rawLs.y < -0.55;
+    const lsNavD = rawLs.y > 0.55;
     const lsNavLPressed = lsNavL && !st.prevLsNavL;
     const lsNavRPressed = lsNavR && !st.prevLsNavR;
+    const lsNavUPressed = lsNavU && !st.prevLsNavU;
+    const lsNavDPressed = lsNavD && !st.prevLsNavD;
 
     const aPressed = aNow && !st.prevA;
     const bPressed = bNow && !st.prevB;
     const lbPressed = lbNow && !st.prevLB;
     const rbPressed = rbNow && !st.prevRB;
+    const startPressed = startNow && !st.prevStart;
     const dpadLPressed = (dpadL && !st.prevDpadL) || lsNavLPressed;
     const dpadRPressed = (dpadR && !st.prevDpadR) || lsNavRPressed;
-    const dpadUPressed = dpadU && !st.prevDpadU;
-    const dpadDPressed = dpadD && !st.prevDpadD;
+    const dpadUPressed = (dpadU && !st.prevDpadU) || lsNavUPressed;
+    const dpadDPressed = (dpadD && !st.prevDpadD) || lsNavDPressed;
 
     st.prevA = aNow;
     st.prevB = bNow;
     st.prevLB = lbNow;
     st.prevRB = rbNow;
+    st.prevStart = startNow;
     st.prevDpadL = dpadL;
     st.prevDpadR = dpadR;
     st.prevDpadU = dpadU;
     st.prevDpadD = dpadD;
     st.prevLsNavL = lsNavL;
     st.prevLsNavR = lsNavR;
+    st.prevLsNavU = lsNavU;
+    st.prevLsNavD = lsNavD;
 
     // 双轨霍尔线性扳机 + 0ms 出单手前摇 + 60ms 取消转双手格挡
     let swingTrigger: PlayerInputSnapshot['swingTrigger'] = null;
@@ -542,6 +558,7 @@ export class InputManager {
       buttonBPressed: bPressed,
       buttonLBPressed: lbPressed,
       buttonRBPressed: rbPressed,
+      buttonStartPressed: startPressed,
       dpadLeft: dpadLPressed,
       dpadRight: dpadRPressed,
       dpadUp: dpadUPressed,

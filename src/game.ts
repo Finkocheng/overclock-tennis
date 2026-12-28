@@ -15,13 +15,13 @@ import {
   CHARACTERS,
   CHIP_ORDER,
   CHIPS,
+  CalloutState,
   CharacterId,
   ChipId,
   ControlMode,
   GameHUDState,
   HALF_L,
   HALF_W,
-  PLAYER_RADIUS,
   PlayMode,
   PlayerIndex,
   PlayerInputSnapshot,
@@ -49,6 +49,7 @@ interface FighterState {
   coolTimer: number;
   overheated: boolean;
   overheatTimer: number;
+  overheatSmokeAccum: number;
   chips: ChipId[];
   // 状态机
   frozenTimer: number;
@@ -60,9 +61,21 @@ interface FighterState {
   statusTag: string;
   rig: CharacterRig;
   lastInput: PlayerInputSnapshot;
-  // 用于 60ms 取消窗和预按自动发球
+  // 用于 60ms 取消窗和镜头推拉缓动
   lastSwingAtMs: number;
   fovPunch: number;
+  camZoomCur: number;
+}
+
+interface ServeTossState {
+  active: boolean;
+  timer: number;
+  duration: number;
+  side: SwingSide;
+  depth: number;
+  serverIdx: PlayerIndex;
+  targetX: number;
+  targetZ: number;
 }
 
 function emptyInput(): PlayerInputSnapshot {
@@ -86,6 +99,7 @@ function emptyInput(): PlayerInputSnapshot {
     buttonBPressed: false,
     buttonLBPressed: false,
     buttonRBPressed: false,
+    buttonStartPressed: false,
     dpadLeft: false,
     dpadRight: false,
     dpadUp: false,
@@ -111,6 +125,7 @@ export class GameController {
 
   private cam1 = new THREE.PerspectiveCamera(48, 16 / 9, 0.2, 120);
   private cam2 = new THREE.PerspectiveCamera(48, 16 / 9, 0.2, 120);
+  private tmpVec = new THREE.Vector3();
 
   private screen: ScreenMode = 'home';
   private homeCursor: 0 | 1 = 0;
@@ -119,6 +134,7 @@ export class GameController {
   private targetScore = 5;
   private aiDifficulty: AiDifficulty = 'novice';
   private paused = false;
+  private pauseCursor = 0;
 
   private players: [FighterState, FighterState];
   private balls: TennisBall[] = [];
@@ -129,12 +145,14 @@ export class GameController {
   private rallyCount = 0;
   private serverIndex: PlayerIndex = 0;
   private waitingForServe = false;
+  private serveBounceTime = 0;
+  private serveToss: ServeTossState | null = null;
   private roundEndTimer = 0;
   private totalPointsScored = 0;
   private lastChipPoint = 0;
   private winnerIndex: PlayerIndex | null = null;
 
-  // 特效节奏控制
+  // 特效节奏与提示状态
   private hitstopTimer = 0;
   private shakeAmp = 0;
   private bulletTimeTimer = 0;
@@ -145,6 +163,17 @@ export class GameController {
   private bannerText = '';
   private bannerColor = '#00d4ff';
   private bannerTimer = 0;
+
+  // 线性扳机大字爆评（短视频出片强化）
+  private calloutSeq = 1;
+  private callout: CalloutState | null = null;
+
+  // 首次进局 3 秒极简操作提示
+  private hasShownFirstMatchTip = false;
+  private firstMatchTipActive = false;
+  private firstMatchTipTimer = 0;
+  private firstMatchTipFading = false;
+  private firstMatchTipOpacity = 0;
 
   // 芯片选牌状态
   private chipSelectTimer = 0;
@@ -236,6 +265,7 @@ export class GameController {
       coolTimer: 0,
       overheated: false,
       overheatTimer: 0,
+      overheatSmokeAccum: 0,
       chips: [],
       frozenTimer: 0,
       frozenShakeAccum: 0,
@@ -248,6 +278,7 @@ export class GameController {
       lastInput: emptyInput(),
       lastSwingAtMs: 0,
       fovPunch: 0,
+      camZoomCur: 0,
     };
   }
 
@@ -267,9 +298,13 @@ export class GameController {
     this.audio.unlock();
     this.audio.playUiSelect();
     this.screen = 'home';
+    this.paused = false;
+    this.pauseCursor = 0;
+    this.callout = null;
+    this.firstMatchTipActive = false;
     this.clearBalls();
     this.sceneMgr.clearRoundDecals();
-    this.resetFighterVisuals();
+    this.resetFighterVisuals(false);
     this.emitHud();
   }
 
@@ -278,13 +313,17 @@ export class GameController {
     this.audio.playUiSelect();
     this.playMode = playMode;
     this.screen = 'ready';
+    this.paused = false;
+    this.pauseCursor = 0;
+    this.callout = null;
+    this.firstMatchTipActive = false;
     this.players[0].ready = false;
     this.players[1].ready = playMode === '1p';
     this.inputMgr.resetMotionCalibration(0);
     this.inputMgr.resetMotionCalibration(1);
     this.clearBalls();
     this.sceneMgr.clearRoundDecals();
-    this.resetFighterVisuals();
+    this.resetFighterVisuals(true);
     this.emitHud();
   }
 
@@ -317,7 +356,11 @@ export class GameController {
     p.charId = charId;
     p.rig.setCharacter(charId);
     this.modelRepo.applyIfLoaded(p.rig);
-    p.rig.playAnim('Win', 0.45);
+    if (this.screen === 'ready') {
+      // 切人时回正至微偏正面朝向相机，并触发一次欢呼小跳
+      p.rig.root.rotation.y = idx === 0 ? -0.18 : Math.PI - 0.18;
+    }
+    p.rig.playAnim('Win', 0.56);
     this.emitHud();
   }
 
@@ -365,6 +408,26 @@ export class GameController {
     this.emitHud();
   }
 
+  public togglePause(): void {
+    if (this.screen !== 'playing') return;
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.paused = !this.paused;
+    this.pauseCursor = 0;
+    if (this.paused) {
+      this.rumble.clearAll();
+    }
+    this.emitHud();
+  }
+
+  public resumeMatch(): void {
+    if (!this.paused) return;
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.paused = false;
+    this.emitHud();
+  }
+
   public pickChip(idx: PlayerIndex, chipId: ChipId): void {
     if (this.screen !== 'chip_select') return;
     if (this.chipPicked[idx] !== null) return;
@@ -381,10 +444,13 @@ export class GameController {
   public startMatch(): void {
     this.audio.unlock();
     this.screen = 'playing';
+    this.paused = false;
+    this.pauseCursor = 0;
     this.winnerIndex = null;
     this.totalPointsScored = 0;
     this.lastChipPoint = 0;
     this.serverIndex = 0;
+    this.callout = null;
     this.ai.reset();
     for (const p of this.players) {
       p.score = 0;
@@ -393,17 +459,32 @@ export class GameController {
       p.coolTimer = 0;
       p.overheated = false;
       p.overheatTimer = 0;
+      p.overheatSmokeAccum = 0;
       p.chips = [];
       p.fovPunch = 0;
+      p.camZoomCur = 0;
       p.rig.setRacketScale(1.0);
     }
+
+    // 首次进局底部轻显 3 秒极简提示条
+    if (!this.hasShownFirstMatchTip) {
+      this.hasShownFirstMatchTip = true;
+      this.firstMatchTipActive = true;
+      this.firstMatchTipTimer = 3.0;
+      this.firstMatchTipFading = false;
+      this.firstMatchTipOpacity = 1;
+    } else {
+      this.firstMatchTipActive = false;
+      this.firstMatchTipOpacity = 0;
+    }
+
     this.prepareNextPoint();
     this.showBanner('比赛开始！按扳机或 A 键发球', '#00d4ff', 1.8);
     this.sceneMgr.updateScoreboard(0, 0, 0, this.ruleset === 'classic' ? '经典竞技' : '超频乱斗');
     this.emitHud();
   }
 
-  private resetFighterVisuals(): void {
+  private resetFighterVisuals(faceCameraForReady: boolean): void {
     for (const p of this.players) {
       p.x = 0;
       p.z = p.idx === 0 ? 7.8 : -7.8;
@@ -413,10 +494,17 @@ export class GameController {
       p.hitWallTimer = 0;
       p.shockTimer = 0;
       p.knockbackTimer = 0;
+      p.camZoomCur = 0;
       p.statusTag = '';
       p.rig.root.position.set(p.x, 0, p.z);
-      p.rig.root.rotation.y = p.idx === 0 ? Math.PI : 0;
+      // 准备页让角色正面朝向各自展示相机（P1 面朝 +Z，P2 面朝 -Z），再缓慢自转
+      if (faceCameraForReady) {
+        p.rig.root.rotation.y = p.idx === 0 ? 0 : Math.PI;
+      } else {
+        p.rig.root.rotation.y = p.idx === 0 ? Math.PI : 0;
+      }
       p.rig.setRacketScale(1.0);
+      p.rig.setAimArrow(false);
     }
   }
 
@@ -437,6 +525,8 @@ export class GameController {
     this.alertDefenderIndex = null;
     this.roundEndTimer = 0;
     this.waitingForServe = true;
+    this.serveBounceTime = 0;
+    this.serveToss = null;
 
     for (const p of this.players) {
       p.x = p.idx === this.serverIndex ? 0.8 : 0;
@@ -454,8 +544,11 @@ export class GameController {
 
     const ball = this.spawnBall();
     const server = this.players[this.serverIndex];
-    ball.position.set(server.x + (server.idx === 0 ? 0.45 : -0.45), 1.45, server.z + (server.idx === 0 ? -0.45 : 0.45));
-    ball.mesh.position.copy(ball.position);
+    ball.setIdlePosition(
+      server.x + (server.idx === 0 ? 0.5 : -0.5),
+      1.25,
+      server.z + (server.idx === 0 ? -0.55 : 0.55),
+    );
     ball.lastHitter = this.serverIndex;
     this.syncChipVisuals();
   }
@@ -477,6 +570,18 @@ export class GameController {
     this.bannerText = text;
     this.bannerColor = color;
     this.bannerTimer = duration;
+  }
+
+  private triggerCallout(text: string, subText: string, color: string, accentBg: string, duration = 0.88): void {
+    this.callout = {
+      id: this.calloutSeq++,
+      text,
+      subText,
+      color,
+      accentBg,
+      remaining: duration,
+      duration,
+    };
   }
 
   private getSweetRadius(p: FighterState): number {
@@ -537,28 +642,61 @@ export class GameController {
     this.players[0].lastInput = inputs[0];
     this.players[1].lastInput = inputs[1];
 
-    // 处理横幅计时
-    if (this.bannerTimer > 0) {
-      this.bannerTimer = Math.max(0, this.bannerTimer - rawDt);
-      if (this.bannerTimer === 0) this.bannerText = '';
+    // 横幅与爆评计时（非暂停时推进）
+    if (!this.paused) {
+      if (this.bannerTimer > 0) {
+        this.bannerTimer = Math.max(0, this.bannerTimer - rawDt);
+        if (this.bannerTimer === 0) this.bannerText = '';
+      }
+      if (this.callout) {
+        this.callout.remaining -= rawDt;
+        if (this.callout.remaining <= 0) {
+          this.callout = null;
+        }
+      }
+      // 首次进局 3 秒极简操作提示（移动摇杆或 3 秒后淡出）
+      if (this.firstMatchTipActive && this.screen === 'playing') {
+        const movedStick =
+          Math.hypot(inputs[0].ls.x, inputs[0].ls.y) > 0.35 ||
+          Math.hypot(inputs[0].rs.x, inputs[0].rs.y) > 0.35 ||
+          (this.playMode === '2p' &&
+            (Math.hypot(inputs[1].ls.x, inputs[1].ls.y) > 0.35 || Math.hypot(inputs[1].rs.x, inputs[1].rs.y) > 0.35));
+        if (!this.firstMatchTipFading) {
+          this.firstMatchTipTimer -= rawDt;
+          if (this.firstMatchTipTimer <= 0 || movedStick) {
+            this.firstMatchTipFading = true;
+          }
+        } else {
+          this.firstMatchTipOpacity = Math.max(0, this.firstMatchTipOpacity - rawDt * 2.8);
+          if (this.firstMatchTipOpacity <= 0) {
+            this.firstMatchTipActive = false;
+          }
+        }
+      }
     }
 
     // 顿帧冻结
-    let simDt = rawDt;
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
-      simDt = 0;
-    } else if (this.bulletTimeTimer > 0) {
-      simDt = rawDt * 0.22;
-      this.updateBulletTime(rawDt);
+    let simDt = this.paused ? 0 : rawDt;
+    if (!this.paused) {
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
+        simDt = 0;
+      } else if (this.bulletTimeTimer > 0) {
+        simDt = rawDt * 0.22;
+        this.updateBulletTime(rawDt);
+      }
     }
 
     this.handleUiInput(inputs);
 
     if (this.screen === 'playing' && !this.paused) {
       this.updateGameplay(simDt, rawDt, inputs);
+    } else if (this.screen === 'playing' && this.paused) {
+      // 暂停时冻结对局逻辑与场内动画
     } else if (this.screen === 'chip_select') {
       this.updateChipSelect(rawDt, inputs);
+      this.players[0].rig.setAimArrow(false);
+      this.players[1].rig.setAimArrow(false);
     } else if (this.previewModelsMode) {
       this.players[0].rig.updateVisuals(rawDt, 0, null, 0, false, 0, false, false, false, false);
       this.players[1].rig.updateVisuals(rawDt, 0, null, 0, false, 0, false, false, false, false);
@@ -566,21 +704,27 @@ export class GameController {
       this.sceneMgr.setAimMarker(0, false);
       this.sceneMgr.setAimMarker(1, false);
     } else {
-      // 首页/准备页/结算页 3D 展示旋转
+      // 首页 / 准备页 / 结算页 3D 展示缓慢旋转
       for (const p of this.players) {
         if (this.screen === 'ready') {
-          p.rig.root.rotation.y += rawDt * 0.75;
+          p.rig.root.rotation.y += rawDt * 0.55;
         }
+        p.rig.setAimArrow(false);
         p.rig.updateVisuals(rawDt, 0, null, 0, false, 0, false, false, false, false);
       }
       this.sceneMgr.setAimMarker(0, false);
       this.sceneMgr.setAimMarker(1, false);
     }
 
-    this.sceneMgr.update(simDt > 0 ? simDt : rawDt * 0.15);
-    this.updateCameras(rawDt);
+    if (!this.paused) {
+      this.sceneMgr.update(simDt > 0 ? simDt : rawDt * 0.15);
+      this.updateCameras(rawDt);
+    }
 
-    const isSplit = this.playMode === '2p' && (this.screen === 'playing' || this.screen === 'chip_select' || this.screen === 'match_over');
+    // 双人模式下，准备页同样开启左右双相机分屏展示 P1 / P2 各自 3D 角色
+    const isSplit =
+      this.playMode === '2p' &&
+      (this.screen === 'ready' || this.screen === 'playing' || this.screen === 'chip_select' || this.screen === 'match_over');
     this.sceneMgr.renderFrame(isSplit, this.cam1, this.cam2);
 
     this.hudEmitAccum += rawDt;
@@ -628,7 +772,38 @@ export class GameController {
       };
       checkPlayer(0, p1);
       if (this.playMode === '2p') checkPlayer(1, p2);
-    } else if (this.screen === 'match_over') {
+      return;
+    }
+
+    if (this.screen === 'playing') {
+      if (!this.paused) {
+        if (p1.buttonStartPressed || p2.buttonStartPressed) {
+          this.togglePause();
+        }
+      } else {
+        if (p1.buttonStartPressed || p2.buttonStartPressed || p1.buttonBPressed || p2.buttonBPressed) {
+          this.resumeMatch();
+          return;
+        }
+        if (p1.dpadUp || p2.dpadUp) {
+          this.pauseCursor = (this.pauseCursor + 3) % 4;
+          this.audio.playUiSelect();
+          this.emitHud();
+        } else if (p1.dpadDown || p2.dpadDown) {
+          this.pauseCursor = (this.pauseCursor + 1) % 4;
+          this.audio.playUiSelect();
+          this.emitHud();
+        } else if (p1.buttonAPressed || p2.buttonAPressed) {
+          if (this.pauseCursor === 0) this.resumeMatch();
+          else if (this.pauseCursor === 1) this.startMatch();
+          else if (this.pauseCursor === 2) this.enterReady(this.playMode);
+          else this.goHome();
+        }
+      }
+      return;
+    }
+
+    if (this.screen === 'match_over') {
       if (p1.buttonAPressed || p2.buttonAPressed) {
         this.startMatch();
       } else if (p1.buttonBPressed || p2.buttonBPressed) {
@@ -659,7 +834,7 @@ export class GameController {
     }
   }
 
-  private fireUltimateBall(hitter: FighterState, defender: FighterState): void {
+  private fireUltimateBall(hitter: FighterState, _defender: FighterState): void {
     let ball = this.balls.find((b) => b.active && b.hitCooldown <= 0 && (hitter.idx === 0 ? b.position.z > -1.0 : b.position.z < 1.0));
     if (!ball) ball = this.balls[0];
     if (!ball) return;
@@ -668,6 +843,7 @@ export class GameController {
     const targetX = hitter.aimX;
     const targetZ = Math.max(-(HALF_L - 0.35), Math.min(HALF_L - 0.35, hitter.aimZ));
     const start = new THREE.Vector3(hitter.x, 1.35, hitter.z + (hitter.idx === 0 ? -0.6 : 0.6));
+    const facingSign: 1 | -1 = hitter.idx === 0 ? 1 : -1;
 
     if (hitter.charId === 'penguin') {
       this.audio.playIceCast();
@@ -682,6 +858,8 @@ export class GameController {
         special: 'ice_ult',
         tier: Math.max(1, this.getRallyTier()),
       });
+      this.sceneMgr.spawnSwingSlash(start, facingSign, 'dual', 0x7dd3fc, 1.45);
+      this.sceneMgr.spawnShockwave(start, 0x22d3ee, 3.0);
       this.sceneMgr.spawnBurst(start, 0x7dd3fc, 16, 6, 1.3, -4);
       this.showBanner('绝对零度·冰川爆裂！', '#22d3ee', 1.2);
     } else if (hitter.charId === 'lion') {
@@ -697,12 +875,16 @@ export class GameController {
         special: 'meteor_ult',
         tier: 3,
       });
+      this.sceneMgr.spawnSwingSlash(start, facingSign, 'dual', 0xf55b00, 1.5);
+      this.sceneMgr.spawnShockwave(start, 0xf55b00, 3.2);
       this.sceneMgr.spawnBurst(start, 0xf55b00, 20, 7, 1.4, -3);
       this.showBanner('陨石天降·破墙重炮！', '#f55b00', 1.2);
     } else {
       this.audio.playLaserCast();
       this.rumble.trigger(hitter.lastInput.gamepadIndex, 'laserPulse', 1.0);
       ball.launchLaser(start, targetX, targetZ, hitter.idx);
+      this.sceneMgr.spawnSwingSlash(start, facingSign, 'dual', 0x00d4ff, 1.45);
+      this.sceneMgr.spawnShockwave(start, 0x00d4ff, 3.1);
       this.sceneMgr.spawnBurst(start, 0x00d4ff, 18, 8, 1.3, 0);
       this.showBanner('轨道激光·折线脉冲炮！', '#00d4ff', 1.2);
     }
@@ -710,9 +892,6 @@ export class GameController {
     hitter.rig.playAnim(hitter.idx === 0 ? 'Swing_R' : 'Swing_L', 0.36);
     this.shakeAmp = Math.max(this.shakeAmp, 0.25);
     this.hitstopTimer = 0.055;
-    if (defender.idx === 1 && this.playMode === '1p') {
-      // 单人 AI 自动知晓预警
-    }
   }
 
   private updateGameplay(dt: number, realDt: number, inputs: [PlayerInputSnapshot, PlayerInputSnapshot]): void {
@@ -720,10 +899,10 @@ export class GameController {
     if (this.roundEndTimer > 0) {
       this.roundEndTimer -= realDt;
       for (const p of this.players) {
+        p.rig.setAimArrow(false);
         if (p.hitWallTimer > 0) {
           p.hitWallTimer = Math.max(0, p.hitWallTimer - realDt);
           const wallZ = p.idx === 0 ? BACK_WALL_Z - 0.55 : -(BACK_WALL_Z - 0.55);
-          // 贴墙 0.5s 后滑落
           if (p.hitWallTimer > 0.45) {
             p.z += (wallZ - p.z) * Math.min(1, realDt * 18);
           }
@@ -740,6 +919,7 @@ export class GameController {
           p.frozenTimer > 0,
           p.hitWallTimer > 0,
           p.shockTimer > 0,
+          false,
         );
       }
       if (this.roundEndTimer <= 0) {
@@ -752,13 +932,20 @@ export class GameController {
 
     // 1. 玩家输入与单人 AI 驱动
     for (const p of this.players) {
-      // 过热冷却计时
+      // 过热冷却计时 + 2.5s 禁用期持续从球拍冒黑烟
       if (p.overheated) {
         p.overheatTimer -= dt;
+        p.overheatSmokeAccum += dt;
+        if (p.overheatSmokeAccum >= 0.065) {
+          p.overheatSmokeAccum = 0;
+          p.rig.getRacketWorldPosition(this.tmpVec);
+          this.sceneMgr.spawnSmoke(this.tmpVec, 2, 0x18181b, 1.35);
+        }
         if (p.overheatTimer <= 0) {
           p.overheated = false;
           p.heat = 0;
           p.coolTimer = 0;
+          p.overheatSmokeAccum = 0;
         }
       } else if (p.heat > 0) {
         p.coolTimer += dt;
@@ -771,7 +958,7 @@ export class GameController {
       if (p.frozenTimer > 0) {
         p.frozenTimer -= dt;
         p.statusTag = '已冻结';
-        // 多球未立刻丢分时，允许晃动左摇杆/甩手柄震碎脱困
+        p.rig.setAimArrow(false);
         if (Math.hypot(p.lastInput.ls.x, p.lastInput.ls.y) > 0.65 || p.lastInput.flickSpeed > 0.5) {
           p.frozenShakeAccum += dt * 2.5;
           if (p.frozenShakeAccum >= 0.9) {
@@ -783,15 +970,16 @@ export class GameController {
           }
         }
         p.rig.root.position.set(p.x, 0, p.z);
-        p.rig.updateVisuals(dt, 0, null, 0, p.energy >= 100, p.heat, p.overheated, true, false, false);
+        p.rig.updateVisuals(dt, 0, null, 0, p.energy >= 100, p.heat, p.overheated, true, false, false, false);
         continue;
       }
 
       if (p.shockTimer > 0 || p.hitWallTimer > 0) {
         p.shockTimer = Math.max(0, p.shockTimer - dt);
         p.hitWallTimer = Math.max(0, p.hitWallTimer - dt);
+        p.rig.setAimArrow(false);
         p.rig.root.position.set(p.x, 0, p.z);
-        p.rig.updateVisuals(dt, 0, null, 0, p.energy >= 100, p.heat, p.overheated, false, p.hitWallTimer > 0, p.shockTimer > 0);
+        p.rig.updateVisuals(dt, 0, null, 0, p.energy >= 100, p.heat, p.overheated, false, p.hitWallTimer > 0, p.shockTimer > 0, false);
         continue;
       }
 
@@ -818,13 +1006,14 @@ export class GameController {
           p.energy >= 100,
           p.overheated,
           this.getSweetRadius(p),
-          this.waitingForServe && this.serverIndex === 1,
+          this.waitingForServe && this.serverIndex === 1 && !this.serveToss,
           this.goldenZone,
         );
         moveX = aiCmd.moveX;
         moveZ = aiCmd.moveZ;
         p.aimX = aiCmd.aimX;
         p.aimZ = aiCmd.aimZ;
+        p.rig.setAimArrow(false);
         if (aiCmd.swing) {
           actionSwing = { side: aiCmd.swing.side, depth: aiCmd.swing.depth, fromMotion: false };
         }
@@ -858,8 +1047,10 @@ export class GameController {
           p.aimZ = oppSign * 6.8;
         }
 
-        // 地面瞄准落点圈
-        this.sceneMgr.setAimMarker(p.idx, !this.waitingForServe && p.controlMode === 'stick', p.aimX, p.aimZ);
+        // 地面瞄准落点圈 + 脚下 180° 发光指向箭头联动
+        const showAim = p.controlMode === 'stick' && (!this.waitingForServe || this.serverIndex === p.idx);
+        this.sceneMgr.setAimMarker(p.idx, showAim, p.aimX, p.aimZ);
+        p.rig.setAimArrow(showAim, p.aimX, p.aimZ, p.x, p.z);
 
         // 触发挥拍：急按 / 60ms 取消转双手 / 松手击出 / 发球
         if (inp.cancelToDual) {
@@ -898,7 +1089,7 @@ export class GameController {
       const onIce = this.sceneMgr.isPointOnIce(p.x, p.z);
       const targetVx = moveX * baseSpeed;
       const targetVz = moveZ * baseSpeed;
-      const accel = onIce ? 1.8 : 16.0; // 冰面上摩擦力锐减至约 10% 惯性漂移
+      const accel = onIce ? 1.8 : 16.0;
       p.vx += (targetVx - p.vx) * Math.min(1, dt * accel);
       p.vz += (targetVz - p.vz) * Math.min(1, dt * accel);
 
@@ -922,6 +1113,7 @@ export class GameController {
       }
 
       const moveLen = Math.hypot(p.vx, p.vz) / baseSpeed;
+      const isChannelingUlt = this.bulletTimeTimer > 0 && this.bulletTimeOwner === p.idx;
       p.rig.root.position.set(p.x, 0, p.z);
       p.rig.root.rotation.y = p.idx === 0 ? Math.PI : 0;
       p.rig.updateVisuals(
@@ -935,11 +1127,16 @@ export class GameController {
         false,
         false,
         false,
+        isChannelingUlt,
       );
     }
 
-    // 2. 更新网球与碰撞结算
-    this.updateBalls(dt);
+    // 2. 待发球节奏轻弹 / 发球抛打动作 / 正常网球物理更新
+    if (this.waitingForServe) {
+      this.updateServeState(dt);
+    } else {
+      this.updateBalls(dt);
+    }
 
     // 3. 同步金色扣杀圈提示
     if (this.goldenZone?.active) {
@@ -947,6 +1144,60 @@ export class GameController {
     } else {
       this.sceneMgr.setGoldenSmashZone(false);
     }
+  }
+
+  private updateServeState(dt: number): void {
+    const server = this.players[this.serverIndex];
+    const ball = this.balls[0];
+    if (!ball) return;
+
+    const sideOff = server.idx === 0 ? 0.5 : -0.5;
+    const fwdOff = server.idx === 0 ? -0.55 : 0.55;
+
+    if (this.serveToss?.active) {
+      this.serveToss.timer += dt;
+      const prog = Math.min(1, this.serveToss.timer / this.serveToss.duration);
+      // 抛球上扬至击球高点，再衔接清晰挥拍发球
+      const tossY = 1.18 + Math.sin(prog * Math.PI * 0.68) * 1.38;
+      ball.setIdlePosition(server.x + sideOff * (1 - prog * 0.55), tossY, server.z + fwdOff);
+
+      if (prog >= 1) {
+        const toss = this.serveToss;
+        this.serveToss = null;
+        this.waitingForServe = false;
+        const start = new THREE.Vector3(server.x + sideOff * 0.35, 2.25, server.z + fwdOff);
+        ball.launchArc({
+          start,
+          targetX: toss.targetX,
+          targetZ: toss.targetZ,
+          duration: 0.92 - toss.depth * 0.16,
+          arcHeight: 2.15,
+          lastHitter: server.idx,
+          special: 'normal',
+          tier: 0,
+          fromServe: true,
+        });
+        const facingSign: 1 | -1 = server.idx === 0 ? 1 : -1;
+        const swingSide = toss.side === 'left' ? 'left' : 'right';
+        server.rig.playAnim(swingSide === 'left' ? 'Swing_L' : 'Swing_R', 0.28);
+        this.sceneMgr.spawnSwingSlash(
+          start,
+          facingSign,
+          swingSide,
+          toss.depth >= 0.85 ? 0xf55b00 : 0xe0f2fe,
+          1.05,
+        );
+        this.sceneMgr.spawnBurst(start, 0xfde047, 8, 4.5, 0.85);
+        this.audio.playHit(toss.depth, 0, swingSide === 'left');
+        this.rumble.trigger(server.lastInput.gamepadIndex, toss.depth >= 0.7 ? 'heavySmash' : 'lightTap', 0.65);
+      }
+      return;
+    }
+
+    // 待发球状态：网球在发球方身前有节奏上下轻弹
+    this.serveBounceTime += dt;
+    const bounceY = 0.24 + Math.abs(Math.sin(this.serveBounceTime * 4.4)) * 1.12;
+    ball.setIdlePosition(server.x + sideOff, bounceY, server.z + fwdOff);
   }
 
   private executeSwing(p: FighterState, side: SwingSide, depth: number, fromMotion: boolean): void {
@@ -957,26 +1208,23 @@ export class GameController {
     const opp = this.players[p.idx === 0 ? 1 : 0];
     this.inputMgr.recordHitSample(p.idx, side, depth);
 
-    // 1. 发球逻辑（不触发必杀与超频芯片）
+    // 1. 发球逻辑：先起抛球动作，0.18s 后衔接挥拍击出
     if (this.waitingForServe && this.serverIndex === p.idx) {
-      this.waitingForServe = false;
-      const b = this.balls[0] ?? this.spawnBall();
+      if (this.serveToss?.active) return;
       const targetX = p.aimX;
       const targetZ = (p.idx === 0 ? -1 : 1) * (4.6 + Math.min(3.5, depth * 3.5));
-      b.launchArc({
-        start: new THREE.Vector3(p.x, 1.5, p.z + (p.idx === 0 ? -0.5 : 0.5)),
+      this.serveToss = {
+        active: true,
+        timer: 0,
+        duration: 0.18,
+        side,
+        depth,
+        serverIdx: p.idx,
         targetX,
         targetZ,
-        duration: 0.92 - depth * 0.16,
-        arcHeight: 2.3,
-        lastHitter: p.idx,
-        special: 'normal',
-        tier: 0,
-        fromServe: true,
-      });
-      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.28);
-      this.audio.playHit(depth, 0, side === 'left');
-      this.rumble.trigger(p.lastInput.gamepadIndex, depth >= 0.7 ? 'heavySmash' : 'lightTap', 0.65);
+      };
+      p.rig.playAnim('ServeToss', 0.2);
+      this.audio.playBounce(false);
       return;
     }
 
@@ -989,8 +1237,12 @@ export class GameController {
       return dist <= sr && b.position.y <= 3.7;
     });
 
+    const facingSign: 1 | -1 = p.idx === 0 ? 1 : -1;
+
     if (!candidate) {
       p.rig.playAnim(side === 'dual' ? 'Block' : side === 'left' ? 'Swing_L' : 'Swing_R', 0.2);
+      p.rig.getRacketWorldPosition(this.tmpVec);
+      this.sceneMgr.spawnSwingSlash(this.tmpVec, facingSign, side, 0xcbd5e1, 0.78);
       return;
     }
 
@@ -1028,6 +1280,7 @@ export class GameController {
     this.rallyCount++;
     p.energy = Math.min(100, p.energy + 20);
     const tier = this.getRallyTier();
+    const pct = Math.round(Math.max(0, Math.min(1, depth)) * 100);
 
     let special: BallSpecialType = 'normal';
     let speedFactor = 1.0 + tier * 0.08 + depth * 0.28;
@@ -1049,19 +1302,26 @@ export class GameController {
       this.shakeAmp = Math.max(this.shakeAmp, 0.28);
       this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', 1.0);
       this.showBanner('金色绝杀扣球！', '#facc15', 1.0);
+      this.triggerCallout(`${pct}% 绝杀扣球!`, '金色靶标 · 球速 +30%', '#fef08a', 'rgba(202, 138, 4, 0.92)', 0.95);
     } else if (p.charId === 'penguin' && depth >= 0.3 && depth <= 0.65) {
       special = 'ice_slice';
       curveX = (side === 'left' ? -1 : 1) * 1.15;
+      this.triggerCallout(`${pct}% 冰霜切削`, '精准半程 · 落点生冰', '#e0f2fe', 'rgba(8, 145, 178, 0.9)', 0.85);
     } else if (p.charId === 'lion' && depth >= 0.85) {
       special = 'flame_power';
       speedFactor *= 1.15;
+      this.triggerCallout(`${pct}% 满程暴扣`, '烈焰爆抽 · 球速 +15% + 震退', '#fff7ed', 'rgba(234, 88, 12, 0.92)', 0.88);
+    } else if (depth >= 0.85 && !isWrongHand) {
+      this.triggerCallout(`${pct}% 满程暴扣`, '霍尔满程爆发', '#fff7ed', 'rgba(245, 91, 0, 0.88)', 0.82);
     }
 
-    // 对方上一拍是狂狮炽热爆抽且玩家单手硬接 → 震退 1.5 身位
+    // 对方上一拍是烈焰墨墨姬炽热爆抽且玩家单手硬接 → 震退 1.5 身位 + 红橙受击瞬闪
     if (candidate.special === 'flame_power') {
       p.z += (p.idx === 0 ? 1 : -1) * 1.65;
       p.z = Math.max(-(HALF_L + 1.0), Math.min(HALF_L + 1.0, p.z));
+      p.rig.triggerHitFlash(0xf55b00, 0.065);
       this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', 0.9);
+      this.sceneMgr.spawnShockwave(new THREE.Vector3(p.x, 1.05, p.z), 0xf55b00, 2.3);
       this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 1.0, p.z), 0xf55b00, 10, 4);
     }
 
@@ -1096,8 +1356,6 @@ export class GameController {
     if (this.ruleset === 'chaos' && (p.chips.includes('mega_bomb') || opp.chips.includes('mega_bomb')) && this.rallyCount > 0 && this.rallyCount % 3 === 0) {
       candidate.setBomb(true, 4.0);
       this.showBanner('巨型炸弹激活！4 秒倒计时', '#ef4444', 1.1);
-    } else if (candidate.isBomb && this.rallyCount % 3 !== 0) {
-      // 炸弹保持直到爆炸
     }
 
     // 三球齐发芯片：满力击球分裂为 3 颗实体球
@@ -1118,13 +1376,30 @@ export class GameController {
       this.showBanner('三球齐发！', '#38bdf8', 0.9);
     }
 
-    // 动画、粒子、音效、震动反馈
+    // 动画、弧光斩痕、冲击波、粒子、音效、震动反馈
     if (isWrongHand) {
       p.rig.playAnim('Dive_MissHand', 0.42);
       this.showBanner('滑稽劈叉救球！', '#facc15', 0.75);
     } else {
       p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.26);
     }
+    const slashColor =
+      special === 'golden_smash'
+        ? 0xfacc15
+        : special === 'ice_slice'
+          ? 0x38bdf8
+          : special === 'flame_power' || depth >= 0.85
+            ? 0xf55b00
+            : tier >= 2
+              ? 0x00d4ff
+              : 0xf8fafc;
+    const slashScale = p.chips.includes('giant_racket') ? 1.55 : depth >= 0.85 ? 1.2 : 0.98;
+    this.sceneMgr.spawnSwingSlash(startPos, facingSign, side, slashColor, slashScale);
+
+    if (hitGolden || depth >= 0.85 || triggerOverload) {
+      this.sceneMgr.spawnShockwave(startPos, slashColor, hitGolden ? 3.2 : 2.35);
+    }
+
     this.audio.playHit(depth, tier, special === 'ice_slice');
     if (depth >= 0.85) {
       this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', 0.95);
@@ -1147,14 +1422,17 @@ export class GameController {
     defender.coolTimer = 0;
     defender.energy = Math.min(100, defender.energy + 15);
     defender.rig.playAnim('Block', 0.35);
+    defender.rig.triggerHitFlash(0xffffff, 0.055);
 
     let overheatedNow = false;
     if (defender.heat >= 3) {
       defender.overheated = true;
       defender.overheatTimer = 2.5;
+      defender.overheatSmokeAccum = 0;
       overheatedNow = true;
       this.showBanner('球拍过热！2.5s 无法格挡', '#ef4444', 1.3);
-      this.sceneMgr.spawnBurst(new THREE.Vector3(defender.x, 1.8, defender.z), 0x111827, 14, 3.5, 1.4, 2.5);
+      defender.rig.getRacketWorldPosition(this.tmpVec);
+      this.sceneMgr.spawnSmoke(this.tmpVec, 10, 0x111827, 1.55);
     }
 
     this.audio.playBlock(overheatedNow);
@@ -1162,13 +1440,18 @@ export class GameController {
     this.rumble.trigger(attacker.lastInput.gamepadIndex, 'blockImpact', 0.75);
 
     const pushSign = defender.idx === 0 ? 1 : -1;
+    const facingSign: 1 | -1 = defender.idx === 0 ? 1 : -1;
+    const impactPos = ball.position.clone();
+    this.sceneMgr.spawnSwingSlash(impactPos, facingSign, 'dual', 0x00d4ff, 1.25);
 
-    // 针对 3 种必杀的专属格挡结算
+    // 针对 3 种必杀的专属格挡结算 + 双层扩散冲击波环 + 拼刀爆评
     if (ball.special === 'ice_ult') {
       this.sceneMgr.addIceZone(defender.x, defender.z, 1.45, attacker.idx, 3.0, false);
       defender.z = Math.max(-(HALF_L + 0.8), Math.min(HALF_L + 0.8, defender.z + pushSign * 1.4));
       this.audio.playIceShatter();
+      this.sceneMgr.spawnShockwave(impactPos, 0x7dd3fc, 2.9);
       this.sceneMgr.spawnBurst(new THREE.Vector3(defender.x, 1.1, defender.z), 0x7dd3fc, 18, 6);
+      this.triggerCallout('拼刀格挡!', '震碎冰川必杀 · 反挑金色高球', '#e0f2fe', 'rgba(14, 165, 233, 0.92)', 0.95);
     } else if (ball.special === 'meteor_ult') {
       const startZ = defender.z;
       const endZ = pushSign * (HALF_L - 0.3);
@@ -1176,15 +1459,22 @@ export class GameController {
       this.sceneMgr.addSkidMarks(defender.x, startZ, endZ);
       this.hitstopTimer = 0.4; // 0.4s 拼刀对波顿帧
       this.shakeAmp = 0.42;
+      defender.rig.triggerHitFlash(0xf55b00, 0.08);
+      this.sceneMgr.spawnShockwave(impactPos, 0xf97316, 3.6);
       this.sceneMgr.spawnBurst(new THREE.Vector3(defender.x, 1.1, defender.z), 0xf97316, 26, 8);
       this.showBanner('拼刀挡回陨石炮！', '#facc15', 1.1);
+      this.triggerCallout('拼刀格挡!', '极限弹反陨石重炮!', '#fef08a', 'rgba(234, 88, 12, 0.94)', 1.0);
     } else if (ball.special === 'laser_ult') {
       defender.z = Math.max(-(HALF_L + 0.8), Math.min(HALF_L + 0.8, defender.z + pushSign * 0.8));
       attacker.energy = Math.min(100, attacker.energy + 20); // 返还 20% 能量
+      this.sceneMgr.spawnShockwave(impactPos, 0x00d4ff, 3.0);
       this.sceneMgr.spawnBurst(new THREE.Vector3(defender.x, 1.1, defender.z), 0x00d4ff, 18, 7);
       this.showBanner('激光折射！机甲返能 20%', '#00d4ff', 1.0);
+      this.triggerCallout('拼刀格挡!', '折射轨道激光 · 返能 20%', '#e0f2fe', 'rgba(2, 132, 199, 0.92)', 0.95);
     } else {
+      this.sceneMgr.spawnShockwave(impactPos, 0xf8fafc, 2.4);
       this.sceneMgr.spawnBurst(ball.position, 0xf8fafc, 12, 5);
+      this.triggerCallout('拼刀格挡!', '挑起高球 · 生成金色扣杀圈', '#ffffff', 'rgba(15, 118, 110, 0.9)', 0.85);
     }
 
     // 挑回高慢球并在对方半场生成金色扣杀靶标
@@ -1212,21 +1502,19 @@ export class GameController {
 
       const ev = b.step(dt);
 
-      // 拖尾粒子
-      if (b.special !== 'normal' || b.tier >= 1 || b.isBomb) {
-        if (Math.random() < 0.65) {
-          const c =
-            b.isBomb
-              ? 0xef4444
-              : b.special === 'ice_ult' || b.special === 'ice_slice'
-                ? 0x7dd3fc
-                : b.special === 'laser_ult'
-                  ? 0x00d4ff
-                  : b.tier === 2
-                    ? 0x38bdf8
-                    : 0xf55b00;
-          this.sceneMgr.spawnBurst(b.position, c, 1, 1.5, b.special.includes('ult') ? 1.15 : 0.75, 0);
-        }
+      // 已有连贯 3D 丝带拖尾，此处仅给必杀/炸弹/高档位点缀少量火星冰晶
+      if ((b.special.includes('ult') || b.tier >= 2 || b.isBomb) && Math.random() < 0.28) {
+        const c =
+          b.isBomb
+            ? 0xef4444
+            : b.special === 'ice_ult'
+              ? 0x7dd3fc
+              : b.special === 'laser_ult'
+                ? 0x00d4ff
+                : b.tier === 2
+                  ? 0x38bdf8
+                  : 0xf55b00;
+        this.sceneMgr.spawnBurst(b.position, c, 1, 1.3, b.special.includes('ult') ? 0.95 : 0.65, 0);
       }
 
       // 狂狮陨石 0.6s 收缩红色爆炸准星
@@ -1244,6 +1532,7 @@ export class GameController {
         this.audio.playLaserBounce();
         this.sceneMgr.addLaserTrail(b.laserOrigin, ev.laserWallBounce, 1.0);
         b.laserOrigin.copy(ev.laserWallBounce);
+        this.sceneMgr.spawnShockwave(ev.laserWallBounce, 0x00d4ff, 2.4);
         this.sceneMgr.spawnBurst(ev.laserWallBounce, 0x00d4ff, 16, 7, 1.1, 0);
       }
 
@@ -1255,6 +1544,7 @@ export class GameController {
       if (ev.bombExploded) {
         this.audio.playBombExplode();
         this.shakeAmp = 0.45;
+        this.sceneMgr.spawnShockwave(b.position, 0xef4444, 3.8, true);
         this.sceneMgr.spawnBurst(b.position, 0xf97316, 30, 9, 1.4);
         let loserIdx: PlayerIndex;
         if (Math.abs(b.position.z) < 0.25) {
@@ -1262,6 +1552,7 @@ export class GameController {
         } else {
           loserIdx = b.position.z >= 0 ? 0 : 1;
         }
+        this.players[loserIdx].rig.triggerHitFlash(0xf55b00, 0.08);
         this.scorePoint(loserIdx === 0 ? 1 : 0, '巨型炸弹引爆！', '#ef4444');
         return;
       }
@@ -1282,6 +1573,8 @@ export class GameController {
           if (isStrongHit) {
             if (b.isBomb) {
               this.audio.playBombExplode();
+              targetPlayer.rig.triggerHitFlash(0xf55b00, 0.075);
+              this.sceneMgr.spawnShockwave(b.position, 0xef4444, 3.5);
               this.sceneMgr.spawnBurst(b.position, 0xf97316, 28, 9, 1.35);
               this.scorePoint(b.lastHitter, '炸弹直击！', '#ef4444');
               return;
@@ -1289,9 +1582,10 @@ export class GameController {
             if (b.special === 'ice_ult') {
               targetPlayer.frozenTimer = 1.2;
               targetPlayer.rig.playAnim('Frozen', 1.2);
+              targetPlayer.rig.triggerHitFlash(0xffffff, 0.065);
               this.audio.playIceCast();
+              this.sceneMgr.spawnShockwave(b.position, 0x38bdf8, 3.0);
               this.sceneMgr.spawnBurst(b.position, 0x7dd3fc, 22, 6);
-              // 多球未清场时不立刻结算，允许挣扎脱困
               if (this.balls.filter((x) => x.active).length <= 1) {
                 this.scorePoint(b.lastHitter, '冰川冻结直击！', '#22d3ee');
                 return;
@@ -1302,15 +1596,19 @@ export class GameController {
             if (b.special === 'meteor_ult') {
               targetPlayer.hitWallTimer = 0.95;
               targetPlayer.rig.playAnim('HitWall', 0.95);
+              targetPlayer.rig.triggerHitFlash(0xf55b00, 0.075);
               this.audio.playWallSlap();
               this.shakeAmp = 0.48;
+              this.sceneMgr.spawnShockwave(b.position, 0xf55b00, 3.8);
               this.scorePoint(b.lastHitter, '轰飞拍墙！', '#f55b00');
               return;
             }
             if (b.special === 'laser_ult') {
               targetPlayer.shockTimer = 0.95;
               targetPlayer.rig.playAnim('Shock', 0.95);
+              targetPlayer.rig.triggerHitFlash(0xffffff, 0.065);
               this.audio.playShock();
+              this.sceneMgr.spawnShockwave(b.position, 0x00d4ff, 3.2);
               this.sceneMgr.addLaserTrail(b.laserOrigin, b.position, 1.0);
               this.scorePoint(b.lastHitter, '轨道激光触电直击！', '#00d4ff');
               return;
@@ -1318,7 +1616,9 @@ export class GameController {
             // 金色扣杀 / 扳机超载击飞
             targetPlayer.hitWallTimer = 0.85;
             targetPlayer.rig.playAnim('HitWall', 0.85);
+            targetPlayer.rig.triggerHitFlash(0xffffff, 0.065);
             this.audio.playWallSlap();
+            this.sceneMgr.spawnShockwave(b.position, 0xfacc15, 3.2);
             this.scorePoint(b.lastHitter, '击飞得分！', '#f55b00');
             return;
           }
@@ -1334,6 +1634,7 @@ export class GameController {
           } else if (b.special === 'ice_ult') {
             this.sceneMgr.addIceZone(b.position.x, b.position.z, 3.8, b.lastHitter, 6.0, true);
             this.audio.playIceShatter();
+            this.sceneMgr.spawnShockwave(b.position, 0x38bdf8, 4.0, true);
             this.sceneMgr.spawnBurst(b.position, 0x7dd3fc, 24, 7);
           } else if (b.special === 'meteor_ult') {
             this.sceneMgr.setMeteorWarning(false);
@@ -1341,12 +1642,13 @@ export class GameController {
             this.audio.playMeteorImpact();
             this.hitstopTimer = 0.1; // 6 帧顿帧
             this.shakeAmp = 0.48;
+            this.sceneMgr.spawnShockwave(b.position, 0xf55b00, 4.2, true);
             this.sceneMgr.spawnBurst(b.position, 0xf55b00, 28, 9, 1.3);
           }
         } else if (b.bounceCount >= 2) {
-          // 落地 2 次未接起：三球齐发漏任意 1 颗即判丢 1 分并清场
           if (b.isBomb) {
             this.audio.playBombExplode();
+            this.sceneMgr.spawnShockwave(b.position, 0xef4444, 3.6, true);
             this.sceneMgr.spawnBurst(b.position, 0xf97316, 28, 8);
           }
           const loserIdx: PlayerIndex = b.position.z >= 0 ? 0 : 1;
@@ -1389,7 +1691,6 @@ export class GameController {
   }
 
   private afterPointDelay(): void {
-    // 胜负判定
     if (this.players[0].score >= this.targetScore) {
       this.finishMatch(0);
       return;
@@ -1399,7 +1700,6 @@ export class GameController {
       return;
     }
 
-    // 超频乱斗模式每打完 2 分弹出三选一芯片
     if (this.ruleset === 'chaos' && this.totalPointsScored - this.lastChipPoint >= 2) {
       this.lastChipPoint = this.totalPointsScored;
       this.enterChipSelect();
@@ -1412,6 +1712,7 @@ export class GameController {
   private finishMatch(winner: PlayerIndex): void {
     this.winnerIndex = winner;
     this.screen = 'match_over';
+    this.paused = false;
     this.clearBalls();
     this.players[winner].rig.playAnim('Win', 4.0);
     this.audio.playMatchWin();
@@ -1423,7 +1724,7 @@ export class GameController {
     this.screen = 'chip_select';
     this.clearBalls();
     this.chipSelectTimer = 8.0;
-    this.chipPicked = [null, this.playMode === '1p' ? null : null];
+    this.chipPicked = [null, null];
     this.chipCursor = [0, 0];
 
     const shuffleThree = (): ChipId[] => {
@@ -1436,7 +1737,6 @@ export class GameController {
     };
     this.chipChoices = [shuffleThree(), shuffleThree()];
     if (this.playMode === '1p') {
-      // 单人模式下 AI 立刻独立选中
       const aiPick = this.chipChoices[1][Math.floor(Math.random() * 3)];
       this.chipPicked[1] = aiPick;
       if (!this.players[1].chips.includes(aiPick)) this.players[1].chips.push(aiPick);
@@ -1502,29 +1802,53 @@ export class GameController {
     }
 
     if (this.screen === 'ready') {
-      this.cam1.position.set(0, 4.2, 13.8);
-      this.cam1.lookAt(0, 1.0, 7.6);
-      this.cam1.fov = 46;
-      this.cam2.position.set(0, 4.2, -13.8);
-      this.cam2.lookAt(0, 1.0, -7.6);
-      this.cam2.fov = 46;
+      // 准备页：将角色构图置入上半屏主视窗，完全避开下沉的底部配置卡片
+      const is2p = this.playMode === '2p';
+      const dist = is2p ? 4.65 : 4.15;
+      const camY = is2p ? 1.56 : 1.48;
+      const lookY = is2p ? 0.28 : 0.34;
+      const fov = is2p ? 44 : 40;
+
+      this.cam1.position.set(0, camY, 7.8 + dist);
+      this.cam1.lookAt(0, lookY, 7.8);
+      this.cam1.fov = fov;
+
+      this.cam2.position.set(0, camY, -7.8 - dist);
+      this.cam2.lookAt(0, lookY, -7.8);
+      this.cam2.fov = fov;
       return;
     }
 
     const p1 = this.players[0];
     const p2 = this.players[1];
 
+    // 必杀技子弹时间平滑缓动推拉镜头（替代瞬移跳切）
+    const p1ZoomTarget = this.bulletTimeOwner === 0 ? 1 : 0;
+    const p2ZoomTarget = this.bulletTimeOwner === 1 ? 1 : 0;
+    p1.camZoomCur += (p1ZoomTarget - p1.camZoomCur) * Math.min(1, dt * (p1ZoomTarget > 0 ? 9.5 : 6.2));
+    p2.camZoomCur += (p2ZoomTarget - p2.camZoomCur) * Math.min(1, dt * (p2ZoomTarget > 0 ? 9.5 : 6.2));
+
     // P1 视角（始终位于屏幕下方，面向 -Z 球网）
-    const p1ZOffset = this.bulletTimeOwner === 0 ? 13.8 : 16.4;
-    this.cam1.position.set(p1.x * 0.42 + sx, 7.6 + sy, p1ZOffset);
-    this.cam1.lookAt(p1.x * 0.25, 0.7, -1.2);
-    this.cam1.fov = 48 - p1.fovPunch * 5.5;
+    const p1CamX = THREE.MathUtils.lerp(p1.x * 0.42, p1.x * 0.78, p1.camZoomCur);
+    const p1CamY = THREE.MathUtils.lerp(7.6, 4.9, p1.camZoomCur);
+    const p1CamZ = THREE.MathUtils.lerp(16.4, 12.6, p1.camZoomCur);
+    const p1LookX = THREE.MathUtils.lerp(p1.x * 0.25, p1.x * 0.85, p1.camZoomCur);
+    const p1LookY = THREE.MathUtils.lerp(0.7, 1.08, p1.camZoomCur);
+    const p1LookZ = THREE.MathUtils.lerp(-1.2, p1.z - 2.6, p1.camZoomCur);
+    this.cam1.position.set(p1CamX + sx, p1CamY + sy, p1CamZ);
+    this.cam1.lookAt(p1LookX, p1LookY, p1LookZ);
+    this.cam1.fov = THREE.MathUtils.lerp(48, 40, p1.camZoomCur) - p1.fovPunch * 5.5;
 
     // P2 视角（始终位于右半屏下方，面向 +Z 球网，彻底杜绝上下反转）
-    const p2ZOffset = this.bulletTimeOwner === 1 ? -13.8 : -16.4;
-    this.cam2.position.set(p2.x * 0.42 + sx, 7.6 + sy, p2ZOffset);
-    this.cam2.lookAt(p2.x * 0.25, 0.7, 1.2);
-    this.cam2.fov = 48 - p2.fovPunch * 5.5;
+    const p2CamX = THREE.MathUtils.lerp(p2.x * 0.42, p2.x * 0.78, p2.camZoomCur);
+    const p2CamY = THREE.MathUtils.lerp(7.6, 4.9, p2.camZoomCur);
+    const p2CamZ = THREE.MathUtils.lerp(-16.4, -12.6, p2.camZoomCur);
+    const p2LookX = THREE.MathUtils.lerp(p2.x * 0.25, p2.x * 0.85, p2.camZoomCur);
+    const p2LookY = THREE.MathUtils.lerp(0.7, 1.08, p2.camZoomCur);
+    const p2LookZ = THREE.MathUtils.lerp(1.2, p2.z + 2.6, p2.camZoomCur);
+    this.cam2.position.set(p2CamX + sx, p2CamY + sy, p2CamZ);
+    this.cam2.lookAt(p2LookX, p2LookY, p2LookZ);
+    this.cam2.fov = THREE.MathUtils.lerp(48, 40, p2.camZoomCur) - p2.fovPunch * 5.5;
   }
 
   private emitHud(): void {
@@ -1561,10 +1885,14 @@ export class GameController {
       serverIndex: this.serverIndex,
       winnerIndex: this.winnerIndex,
       paused: this.paused,
+      pauseCursor: this.pauseCursor,
       muted: this.audio.isMuted(),
       fps: this.fpsValue,
       bannerText: this.bannerText,
       bannerColor: this.bannerColor,
+      callout: this.callout ? { ...this.callout } : null,
+      showFirstMatchTip: this.firstMatchTipActive,
+      firstMatchTipOpacity: this.firstMatchTipOpacity,
       alertDefenderIndex: this.alertDefenderIndex,
       bulletTimeActive: this.bulletTimeTimer > 0,
       bombCountdown: activeBomb ? Math.max(0, activeBomb.bombTimer) : null,
@@ -1584,6 +1912,7 @@ export class GameController {
         screen: this.screen,
         playMode: this.playMode,
         ruleset: this.ruleset,
+        paused: this.paused,
         fps: this.fpsValue,
         rally: this.rallyCount,
         p1Score: this.players[0].score,
@@ -1592,6 +1921,7 @@ export class GameController {
       }),
       enterReady: (mode: PlayMode) => this.enterReady(mode),
       startMatch: () => this.startMatch(),
+      togglePause: () => this.togglePause(),
       setRuleset: (r: Ruleset) => this.setRuleset(r),
       setCharacter: (idx: PlayerIndex, c: CharacterId) => this.selectCharacter(idx, c),
       setControlMode: (idx: PlayerIndex, m: ControlMode) => this.setControlMode(idx, m),
