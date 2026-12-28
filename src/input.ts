@@ -12,7 +12,7 @@ const PEAK_SAMPLE_MS = 45;
 const MOTION_COOLDOWN_S = 0.35;
 const MOTION_FLICK_BASE_THRESHOLD = 2.6; // RS 每秒变化量基准
 const MOTION_CALIBRATE_SECONDS = 3.0;
-const NS_SWING_THRESHOLD_DPS = 185; // NS 原生陀螺仪甩拍触发阈值 (deg/s)
+const NS_SWING_THRESHOLD_DPS = 155; // NS 原生陀螺仪甩拍触发阈值 (deg/s)
 const NS_PEAK_WINDOW_MS = 35; // 方向峰值采样窗口（区分左右甩 vs 上下甩）
 
 interface PerPlayerInputState {
@@ -671,7 +671,7 @@ export class InputManager {
           st.motionPeakHoriz = curH;
           st.motionPeakVert = curV;
           st.motionPeakRtHeld = rtHeldForUlt;
-          freshSwingEdge = curV >= curH * 0.92 ? 'right' : 'left';
+          freshSwingEdge = curV >= curH * 0.88 ? 'right' : 'left';
           freshSwingAtMs = nowMs;
         } else if (st.motionPending) {
           if (curH > st.motionPeakHoriz) st.motionPeakHoriz = curH;
@@ -686,7 +686,7 @@ export class InputManager {
               dualUltTriggered = true;
               st.motionLastGesture = 'ult';
               swingTrigger = { side: 'dual', depth: 1.0, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
-            } else if (st.motionPeakVert >= st.motionPeakHoriz * 0.92) {
+            } else if (st.motionPeakVert >= st.motionPeakHoriz * 0.88) {
               const norm = Math.max(0, Math.min(1, (st.motionPeakVert - thresh) / (thresh * 2.0)));
               const depth = Math.max(0.66, Math.min(1.0, 0.66 + norm * 0.34));
               st.motionLastGesture = 'vert';

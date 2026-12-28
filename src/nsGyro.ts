@@ -36,8 +36,9 @@ interface NavigatorWithHid extends Navigator {
   hid?: HIDLike;
 }
 
-// Switch Pro 标准 LSM6DS3 陀螺仪换算系数：±2000 deg/s 对应 16 位有符号整数
+// Switch Pro 标准 LSM6DS3 陀螺仪 (±2000 dps) 与加速度计 (±8G) 换算系数
 const GYRO_DPS_PER_LSB = 4000 / 65535;
+const ACCEL_G_PER_LSB = 1 / 4096;
 const CALIB_SAMPLES_TARGET = 90; // 约 0.5 秒（180Hz IMU 帧）
 
 interface SlotState {
@@ -57,10 +58,19 @@ interface SlotState {
   biasX: number;
   biasY: number;
   biasZ: number;
-  // 最新 IMU 角速度（deg/s，已去零漂）
+  // 低通重力基线（扣除重力得到动态提/砸加速度）
+  gravInit: boolean;
+  gravX: number;
+  gravY: number;
+  gravZ: number;
+  // 最新 IMU 角速度（deg/s，已去零漂）与三轴诊断值
   gyroX: number;
   gyroY: number;
   gyroZ: number;
+  pitchDps: number;
+  yawDps: number;
+  rollDps: number;
+  vertAccelG: number;
   horizDps: number;
   vertDps: number;
   totalDps: number;
@@ -87,9 +97,17 @@ function createEmptySlot(): SlotState {
     biasX: 0,
     biasY: 0,
     biasZ: 0,
+    gravInit: false,
+    gravX: 0,
+    gravY: 0,
+    gravZ: 1,
     gyroX: 0,
     gyroY: 0,
     gyroZ: 0,
+    pitchDps: 0,
+    yawDps: 0,
+    rollDps: 0,
+    vertAccelG: 0,
     horizDps: 0,
     vertDps: 0,
     totalDps: 0,
@@ -312,15 +330,36 @@ export class NsGyroManager {
     let maxHoriz = 0;
     let maxVert = 0;
     let maxTotal = 0;
+    let maxPitch = 0;
+    let maxYaw = 0;
+    let maxRoll = 0;
+    let maxVertAccelG = 0;
     let lastGx = 0;
     let lastGy = 0;
     let lastGz = 0;
 
     for (let s = 0; s < 3; s++) {
       const off = 12 + s * 12;
+      // 对照 SDL_hidapi_switch.c 实测 Switch Pro 三轴物理定义：
+      // raw accel: X=前后, Y=左右, Z=垂直上下 (G)
+      // raw gyro:  X=Roll(侧倾翻腕), Y=Pitch(俯仰:抬向天空/砸向地面), Z=Yaw(偏航:左右横挥)
+      const rawAx = d.getInt16(off + 0, true) * ACCEL_G_PER_LSB;
+      const rawAy = d.getInt16(off + 2, true) * ACCEL_G_PER_LSB;
+      const rawAz = d.getInt16(off + 4, true) * ACCEL_G_PER_LSB;
       const rawGx = d.getInt16(off + 6, true) * GYRO_DPS_PER_LSB;
       const rawGy = d.getInt16(off + 8, true) * GYRO_DPS_PER_LSB;
       const rawGz = d.getInt16(off + 10, true) * GYRO_DPS_PER_LSB;
+
+      if (!slot.gravInit) {
+        slot.gravX = rawAx;
+        slot.gravY = rawAy;
+        slot.gravZ = rawAz;
+        slot.gravInit = true;
+      } else {
+        slot.gravX += (rawAx - slot.gravX) * 0.05;
+        slot.gravY += (rawAy - slot.gravY) * 0.05;
+        slot.gravZ += (rawAz - slot.gravZ) * 0.05;
+      }
 
       if (slot.calibrating) {
         const mag = Math.hypot(rawGx, rawGy, rawGz);
@@ -343,14 +382,24 @@ export class NsGyroManager {
       const gy = rawGy - slot.biasY;
       const gz = rawGz - slot.biasZ;
 
-      // 左右甩（Yaw + 部分 Roll，适应平握或斜握挥拍） vs 上下甩（Pitch）
-      const horiz = Math.hypot(gz, gy * 0.65);
-      const vert = Math.abs(gx);
+      const roll = Math.abs(gx);
+      const pitch = Math.abs(gy);
+      const yaw = Math.abs(gz);
+      const dynAz = Math.abs(rawAz - slot.gravZ);
+      const dynAy = Math.abs(rawAy - slot.gravY);
+
+      // 彻底修正串轴：gy=Pitch(上下抬/砸) + accelZ 垂直加速度 -> 上下甩；gz=Yaw + 部分 gx=Roll + accelY -> 左右甩
+      const vert = Math.max(pitch, dynAz * 165);
+      const horiz = Math.max(Math.hypot(yaw, roll * 0.5), dynAy * 145);
       const total = Math.hypot(gx, gy, gz);
 
       if (horiz > maxHoriz) maxHoriz = horiz;
       if (vert > maxVert) maxVert = vert;
       if (total > maxTotal) maxTotal = total;
+      if (pitch > maxPitch) maxPitch = pitch;
+      if (yaw > maxYaw) maxYaw = yaw;
+      if (roll > maxRoll) maxRoll = roll;
+      if (dynAz > maxVertAccelG) maxVertAccelG = dynAz;
       lastGx = gx;
       lastGy = gy;
       lastGz = gz;
@@ -360,6 +409,10 @@ export class NsGyroManager {
     slot.gyroY = lastGy;
     slot.gyroZ = lastGz;
     // 取本包 3 帧峰值并做温和衰减，兼顾瞬时挥拍捕捉与仪表显示可读性
+    slot.pitchDps = Math.max(maxPitch, slot.pitchDps * 0.65);
+    slot.yawDps = Math.max(maxYaw, slot.yawDps * 0.65);
+    slot.rollDps = Math.max(maxRoll, slot.rollDps * 0.65);
+    slot.vertAccelG = Math.max(maxVertAccelG, slot.vertAccelG * 0.65);
     slot.horizDps = Math.max(maxHoriz, slot.horizDps * 0.55);
     slot.vertDps = Math.max(maxVert, slot.vertDps * 0.55);
     slot.totalDps = Math.max(maxTotal, slot.totalDps * 0.55);
@@ -374,6 +427,10 @@ export class NsGyroManager {
       slot.horizDps *= 0.7;
       slot.vertDps *= 0.7;
       slot.totalDps *= 0.7;
+      slot.pitchDps *= 0.7;
+      slot.yawDps *= 0.7;
+      slot.rollDps *= 0.7;
+      slot.vertAccelG *= 0.7;
       if (nowMs - slot.lastUpdateMs > 1500) slot.packetRateHz = 0;
     }
     return {
@@ -387,6 +444,10 @@ export class NsGyroManager {
       horizDps: slot.horizDps,
       vertDps: slot.vertDps,
       totalDps: slot.totalDps,
+      pitchDps: slot.pitchDps,
+      yawDps: slot.yawDps,
+      rollDps: slot.rollDps,
+      vertAccelG: slot.vertAccelG,
       zlHeld: slot.zlHeld,
       zrHeld: slot.zrHeld,
       lastUpdateMs: slot.lastUpdateMs,

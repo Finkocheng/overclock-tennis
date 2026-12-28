@@ -314,6 +314,10 @@ export interface NsGyroSnapshot {
   horizDps: number; // 左右甩角速度 (deg/s)
   vertDps: number; // 上下甩角速度 (deg/s)
   totalDps: number;
+  pitchDps?: number; // 原始俯仰 Y（抬起/下砸）
+  yawDps?: number; // 原始偏航 Z（左右横扫）
+  rollDps?: number; // 原始滚转 X（侧倾翻腕）
+  vertAccelG?: number; // 动态垂直加速度 (G)
   zlHeld: boolean;
   zrHeld: boolean;
   lastUpdateMs: number;

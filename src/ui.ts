@@ -328,6 +328,7 @@ export class UIManager {
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
                   <div class="calib-rule">左右甩 = 青蓝高弧 · 上下甩 = 扣杀 · 按住 RT/ZR 甩 = 满能必杀</div>
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">俯仰(上下) 0°/s · 偏航(左右) 0°/s · 垂加 0.00g</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -422,6 +423,12 @@ export class UIManager {
         const ns = p.input.nsGyro;
         const txt = `0x${ns.lastReportId.toString(16)} · ${ns.packetRateHz}Hz${ns.calibrating ? ' · 归零中' : ns.zrHeld ? ' · RT蓄必杀' : ''}`;
         if (nsStatEl.textContent !== txt) nsStatEl.textContent = txt;
+      }
+      const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
+      if (nsDiagEl && p.input.nsGyro) {
+        const ns = p.input.nsGyro;
+        const dTxt = `俯仰(上下) ${Math.round(ns.pitchDps ?? 0)}°/s · 偏航(左右) ${Math.round(ns.yawDps ?? 0)}°/s · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g`;
+        if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
   }
