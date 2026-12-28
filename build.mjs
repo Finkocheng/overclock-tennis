@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,14 +42,22 @@ const modelManifest = {
 };
 fs.writeFileSync(path.join(modelsDir, 'manifest.json'), JSON.stringify(modelManifest, null, 2), 'utf8');
 
-// 同步纯净静态发布包到 发布包_静态网站/
+// 同步纯净静态发布包到 发布包_静态网站/，并给 index.html 引用注入短内容哈希防 GitHub Pages 旧缓存
 fs.mkdirSync(distDir, { recursive: true });
-for (const fileName of ['index.html', 'styles.css', 'game.bundle.js']) {
+for (const fileName of ['styles.css', 'game.bundle.js']) {
   const srcPath = path.join(root, fileName);
   if (fs.existsSync(srcPath)) {
     fs.copyFileSync(srcPath, path.join(distDir, fileName));
   }
 }
+const shortHash = (p) => crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex').slice(0, 8);
+const cssHash = shortHash(path.join(root, 'styles.css'));
+const jsHash = shortHash(path.join(root, 'game.bundle.js'));
+const htmlSrc = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const htmlVersioned = htmlSrc
+  .replace('./styles.css', `./styles.css?v=${cssHash}`)
+  .replace('./game.bundle.js', `./game.bundle.js?v=${jsHash}`);
+fs.writeFileSync(path.join(distDir, 'index.html'), htmlVersioned, 'utf8');
 
 const assetsDist = path.join(distDir, 'assets');
 if (fs.existsSync(assetsDist)) {

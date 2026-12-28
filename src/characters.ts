@@ -1398,15 +1398,16 @@ export class ModelRepository {
 
   public async preloadAvailable(onLoaded?: (charId: CharacterId) => void): Promise<void> {
     try {
-      const resp = await fetch('./assets/models/manifest.json', { cache: 'no-store' });
+      const resp = await fetch(`./assets/models/manifest.json?t=${Date.now()}`, { cache: 'no-store' });
       if (!resp.ok) return;
-      const manifest = (await resp.json()) as { models?: string[] };
+      const manifest = (await resp.json()) as { models?: string[]; generatedAt?: string };
       const list = manifest.models ?? [];
+      const ver = encodeURIComponent(manifest.generatedAt || String(Date.now()));
       for (const charId of ['penguin', 'lion', 'mecha'] as CharacterId[]) {
         const filename = `${charId}.glb`;
         if (!list.includes(filename)) continue;
         this.loader.load(
-          `./assets/models/${filename}`,
+          `./assets/models/${filename}?v=${ver}`,
           (gltf) => {
             this.cache.set(charId, { scene: gltf.scene, animations: gltf.animations });
             this.loadedMap[charId] = true;

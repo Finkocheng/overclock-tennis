@@ -39,7 +39,7 @@ interface NavigatorWithHid extends Navigator {
 // Switch Pro 标准 LSM6DS3 陀螺仪 (±2000 dps) 与加速度计 (±8G) 换算系数
 const GYRO_DPS_PER_LSB = 4000 / 65535;
 const ACCEL_G_PER_LSB = 1 / 4096;
-const CALIB_SAMPLES_TARGET = 90; // 约 0.5 秒（180Hz IMU 帧）
+const CALIB_TARGET_SECONDS = 0.45; // 时间无关静置校准时长（兼容 60Hz~1000Hz 回报率）
 
 interface SlotState {
   device: HIDDeviceLike | null;
@@ -49,12 +49,14 @@ interface SlotState {
   packetCountWindow: number;
   windowStartMs: number;
   packetRateHz: number;
+  lastPacketMs: number;
   calibrating: boolean;
   calibrated: boolean;
   calibSumX: number;
   calibSumY: number;
   calibSumZ: number;
   calibCount: number;
+  calibElapsedSec: number;
   biasX: number;
   biasY: number;
   biasZ: number;
@@ -88,12 +90,14 @@ function createEmptySlot(): SlotState {
     packetCountWindow: 0,
     windowStartMs: 0,
     packetRateHz: 0,
+    lastPacketMs: 0,
     calibrating: false,
     calibrated: false,
     calibSumX: 0,
     calibSumY: 0,
     calibSumZ: 0,
     calibCount: 0,
+    calibElapsedSec: 0,
     biasX: 0,
     biasY: 0,
     biasZ: 0,
@@ -219,6 +223,7 @@ export class NsGyroManager {
     slot.calibSumY = 0;
     slot.calibSumZ = 0;
     slot.calibCount = 0;
+    slot.calibElapsedSec = 0;
   }
 
   private clearSlot(playerIdx: PlayerIndex): void {
@@ -244,6 +249,8 @@ export class NsGyroManager {
     slot.calibSumY = 0;
     slot.calibSumZ = 0;
     slot.calibCount = 0;
+    slot.calibElapsedSec = 0;
+    slot.lastPacketMs = 0;
 
     if (!device.opened) {
       await device.open();
@@ -303,6 +310,9 @@ export class NsGyroManager {
     const slot = this.slots[playerIdx];
     if (!slot.device) return;
     const nowMs = performance.now();
+    const dtSec = slot.lastPacketMs > 0 ? Math.min(0.05, Math.max(0.0005, (nowMs - slot.lastPacketMs) / 1000)) : 1 / 60;
+    const subDt = dtSec / 3;
+    slot.lastPacketMs = nowMs;
     slot.lastReportId = ev.reportId;
     slot.lastUpdateMs = nowMs;
 
@@ -338,6 +348,10 @@ export class NsGyroManager {
     let lastGy = 0;
     let lastGz = 0;
 
+    const gravAlpha = 1 - Math.exp(-subDt / 0.35);
+    const visualDecay = Math.exp(-dtSec / 0.14);
+    const diagDecay = Math.exp(-dtSec / 0.18);
+
     for (let s = 0; s < 3; s++) {
       const off = 12 + s * 12;
       // 对照 SDL_hidapi_switch.c 实测 Switch Pro 三轴物理定义：
@@ -356,9 +370,9 @@ export class NsGyroManager {
         slot.gravZ = rawAz;
         slot.gravInit = true;
       } else {
-        slot.gravX += (rawAx - slot.gravX) * 0.05;
-        slot.gravY += (rawAy - slot.gravY) * 0.05;
-        slot.gravZ += (rawAz - slot.gravZ) * 0.05;
+        slot.gravX += (rawAx - slot.gravX) * gravAlpha;
+        slot.gravY += (rawAy - slot.gravY) * gravAlpha;
+        slot.gravZ += (rawAz - slot.gravZ) * gravAlpha;
       }
 
       if (slot.calibrating) {
@@ -368,7 +382,8 @@ export class NsGyroManager {
           slot.calibSumY += rawGy;
           slot.calibSumZ += rawGz;
           slot.calibCount++;
-          if (slot.calibCount >= CALIB_SAMPLES_TARGET) {
+          slot.calibElapsedSec += subDt;
+          if (slot.calibElapsedSec >= CALIB_TARGET_SECONDS && slot.calibCount >= 12) {
             slot.biasX = slot.calibSumX / slot.calibCount;
             slot.biasY = slot.calibSumY / slot.calibCount;
             slot.biasZ = slot.calibSumZ / slot.calibCount;
@@ -388,9 +403,10 @@ export class NsGyroManager {
       const dynAz = Math.abs(rawAz - slot.gravZ);
       const dynAy = Math.abs(rawAy - slot.gravY);
 
-      // 彻底修正串轴：gy=Pitch(上下抬/砸) + accelZ 垂直加速度 -> 上下甩；gz=Yaw + 部分 gx=Roll + accelY -> 左右甩
-      const vert = Math.max(pitch, dynAz * 165);
-      const horiz = Math.max(Math.hypot(yaw, roll * 0.5), dynAy * 145);
+      // 纯化分离（剔除 Roll 防止单手上下甩侧倾串到左右蓝色条）：
+      // 上下甩 = Pitch(|gy|) 与垂直加速度 accelZ；左右甩 = Yaw(|gz|) 与横向加速度 accelY
+      const vert = Math.max(pitch, dynAz * 175);
+      const horiz = Math.max(yaw, dynAy * 145);
       const total = Math.hypot(gx, gy, gz);
 
       if (horiz > maxHoriz) maxHoriz = horiz;
@@ -408,14 +424,14 @@ export class NsGyroManager {
     slot.gyroX = lastGx;
     slot.gyroY = lastGy;
     slot.gyroZ = lastGz;
-    // 取本包 3 帧峰值并做温和衰减，兼顾瞬时挥拍捕捉与仪表显示可读性
-    slot.pitchDps = Math.max(maxPitch, slot.pitchDps * 0.65);
-    slot.yawDps = Math.max(maxYaw, slot.yawDps * 0.65);
-    slot.rollDps = Math.max(maxRoll, slot.rollDps * 0.65);
-    slot.vertAccelG = Math.max(maxVertAccelG, slot.vertAccelG * 0.65);
-    slot.horizDps = Math.max(maxHoriz, slot.horizDps * 0.55);
-    slot.vertDps = Math.max(maxVert, slot.vertDps * 0.55);
-    slot.totalDps = Math.max(maxTotal, slot.totalDps * 0.55);
+    // 时间无关峰值保持与回落，兼容 60Hz 蓝牙与 721Hz~1000Hz 有线高回报率
+    slot.pitchDps = Math.max(maxPitch, slot.pitchDps * diagDecay);
+    slot.yawDps = Math.max(maxYaw, slot.yawDps * diagDecay);
+    slot.rollDps = Math.max(maxRoll, slot.rollDps * diagDecay);
+    slot.vertAccelG = Math.max(maxVertAccelG, slot.vertAccelG * diagDecay);
+    slot.horizDps = Math.max(maxHoriz, slot.horizDps * visualDecay);
+    slot.vertDps = Math.max(maxVert, slot.vertDps * visualDecay);
+    slot.totalDps = Math.max(maxTotal, slot.totalDps * visualDecay);
   }
 
   public getSnapshot(playerIdx: PlayerIndex): NsGyroSnapshot {
