@@ -65,6 +65,7 @@ function createRacketMesh(accentHex: number): THREE.Group {
 function buildProceduralCharacter(charId: CharacterId): {
   root: THREE.Group;
   body: THREE.Group;
+  torsoGroup: THREE.Group;
   head: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
@@ -77,6 +78,9 @@ function buildProceduralCharacter(charId: CharacterId): {
   const body = new THREE.Group();
   body.position.y = 0.72;
   root.add(body);
+
+  const torsoGroup = new THREE.Group();
+  body.add(torsoGroup);
 
   const head = new THREE.Group();
   head.position.y = 0.6;
@@ -122,21 +126,21 @@ function buildProceduralCharacter(charId: CharacterId): {
     const torso = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 20), primaryMat);
     torso.scale.set(1.0, 1.15, 0.92);
     torso.castShadow = true;
-    body.add(torso);
+    torsoGroup.add(torso);
 
     const belly = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16), secondaryMat);
     belly.position.set(0, -0.02, 0.19);
     belly.scale.set(0.9, 1.02, 0.65);
-    body.add(belly);
+    torsoGroup.add(belly);
 
     const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.075, 12, 24), accentMat);
     scarf.rotation.x = Math.PI / 2;
     scarf.position.y = 0.34;
-    body.add(scarf);
+    torsoGroup.add(scarf);
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.06), accentMat);
     tail.position.set(0.24, 0.18, 0.26);
     tail.rotation.z = -0.22;
-    body.add(tail);
+    torsoGroup.add(tail);
 
     const headBall = new THREE.Mesh(new THREE.SphereGeometry(0.35, 24, 20), primaryMat);
     headBall.castShadow = true;
@@ -185,12 +189,12 @@ function buildProceduralCharacter(charId: CharacterId): {
   } else if (charId === 'lion') {
     const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.38, 12, 20), primaryMat);
     torso.castShadow = true;
-    body.add(torso);
+    torsoGroup.add(torso);
 
     const chest = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 14), secondaryMat);
     chest.position.set(0, 0.02, 0.2);
     chest.scale.set(0.95, 1.05, 0.55);
-    body.add(chest);
+    torsoGroup.add(chest);
 
     const maneGroup = new THREE.Group();
     head.add(maneGroup);
@@ -250,7 +254,7 @@ function buildProceduralCharacter(charId: CharacterId): {
   } else {
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.66, 0.46), primaryMat);
     torso.castShadow = true;
-    body.add(torso);
+    torsoGroup.add(torso);
 
     const core = new THREE.Mesh(
       new THREE.CylinderGeometry(0.13, 0.13, 0.06, 18),
@@ -262,11 +266,11 @@ function buildProceduralCharacter(charId: CharacterId): {
     );
     core.rotation.x = Math.PI / 2;
     core.position.set(0, 0.06, 0.24);
-    body.add(core);
+    torsoGroup.add(core);
 
     const chestTrim = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.14, 0.5), secondaryMat);
     chestTrim.position.y = 0.24;
-    body.add(chestTrim);
+    torsoGroup.add(chestTrim);
 
     const headBox = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.46, 0.48), primaryMat);
     headBox.castShadow = true;
@@ -325,14 +329,13 @@ function buildProceduralCharacter(charId: CharacterId): {
   racket.rotation.set(0.95, 0, -0.3);
   armR.add(racket);
 
-  return { root, body, head, armL, armR, legL, legR, racket };
+  return { root, body, torsoGroup, head, armL, armR, legL, legR, racket };
 }
 
 function buildAimArrowGroup(colorHex: number): THREE.Group {
   const g = new THREE.Group();
   g.position.y = 0.048;
 
-  // 180° 地面弧形导轨（越过角色头部投影范围，提升俯视角可读性）
   const arc = new THREE.Mesh(
     new THREE.RingGeometry(1.08, 1.2, 32, 1, -Math.PI * 0.48, Math.PI * 0.96),
     new THREE.MeshBasicMaterial({
@@ -344,16 +347,14 @@ function buildAimArrowGroup(colorHex: number): THREE.Group {
     }),
   );
   arc.rotation.x = -Math.PI / 2;
-  arc.rotation.z = -Math.PI / 2; // 令弧线正面朝向 +Z（角色前方/球网方向）
+  arc.rotation.z = -Math.PI / 2;
   arc.renderOrder = 2;
   g.add(arc);
 
-  // 旋转指向指针子组
   const pointer = new THREE.Group();
   pointer.name = 'aim_pointer';
   g.add(pointer);
 
-  // 发光引导杆
   const shaft = new THREE.Mesh(
     new THREE.PlaneGeometry(0.18, 1.7),
     new THREE.MeshBasicMaterial({
@@ -369,7 +370,6 @@ function buildAimArrowGroup(colorHex: number): THREE.Group {
   shaft.renderOrder = 2;
   pointer.add(shaft);
 
-  // 锐利发光三角形箭尖（前延至 3.22m 完全越过 Q 版大头与热量条俯视遮挡）
   const arrowShape = new THREE.Shape();
   arrowShape.moveTo(0, 0.5);
   arrowShape.lineTo(-0.4, -0.16);
@@ -385,12 +385,11 @@ function buildAimArrowGroup(colorHex: number): THREE.Group {
     depthWrite: false,
   });
   const tip = new THREE.Mesh(tipGeo, tipMat);
-  tip.rotation.x = Math.PI / 2; // +Y 映射为 +Z 指向正前方
+  tip.rotation.x = Math.PI / 2;
   tip.position.z = 3.22;
   tip.renderOrder = 2;
   pointer.add(tip);
 
-  // 内核亮白小箭尖（提高辨识度）
   const innerTip = new THREE.Mesh(
     tipGeo,
     new THREE.MeshBasicMaterial({
@@ -458,7 +457,7 @@ function buildUltPillarGroup(): { group: THREE.Group; outerMat: THREE.MeshBasicM
 
 function buildMechaHoloScope(): THREE.Group {
   const group = new THREE.Group();
-  group.position.set(0, 1.15, 1.15);
+  group.position.set(0, 1.26, 1.48);
 
   const cyanMat = new THREE.MeshBasicMaterial({
     color: 0x00d4ff,
@@ -477,17 +476,14 @@ function buildMechaHoloScope(): THREE.Group {
     blending: THREE.AdditiveBlending,
   });
 
-  // 外层六边形战术框
   const hexRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 0.96, 6), cyanMat);
   hexRing.name = 'holo_outer';
   group.add(hexRing);
 
-  // 内层细圆准星
   const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.5, 24), brightMat);
   innerRing.name = 'holo_inner';
   group.add(innerRing);
 
-  // 十字瞄准线（留中心缺口）
   for (const [x, y, w, h] of [
     [-0.68, 0, 0.34, 0.04],
     [0.68, 0, 0.34, 0.04],
@@ -499,7 +495,6 @@ function buildMechaHoloScope(): THREE.Group {
     group.add(bar);
   }
 
-  // 四角 L 型全息括号
   for (const sx of [-1, 1]) {
     for (const sy of [-1, 1]) {
       const hBar = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.055), cyanMat);
@@ -528,6 +523,7 @@ export class CharacterRig {
   private glbMixer: THREE.AnimationMixer | null = null;
   private glbActions = new Map<string, THREE.AnimationAction>();
   private glbRacket: THREE.Group | null = null;
+  private glbRacketAttachedToSocket = false;
   private activeAnim: AnimStateKey = 'Idle';
   private animTimer = 0;
 
@@ -545,15 +541,15 @@ export class CharacterRig {
   private ultPillar: ReturnType<typeof buildUltPillarGroup>;
   private mechaHoloScope: THREE.Group;
   private frozenCubeMesh: THREE.Mesh;
+  private burnFlameGroup = new THREE.Group();
   private starGroup = new THREE.Group();
   private shockArcGroup = new THREE.Group();
-  private heatPips: THREE.Mesh[] = [];
-  private overheatWarnGroup = new THREE.Group();
   private elapsed = 0;
 
-  // 运行时覆盖
+  // 运行时覆盖（支持超频乱斗同类卡牌线性叠加）
   private racketScaleTarget = 1.0;
   private racketScaleCur = 1.0;
+  private fpvBodyHidden = false;
 
   constructor(playerIndex: PlayerIndex, initialChar: CharacterId) {
     this.playerIndex = playerIndex;
@@ -600,66 +596,50 @@ export class CharacterRig {
     this.mechaHoloScope = buildMechaHoloScope();
     this.root.add(this.mechaHoloScope);
 
-    // 球拍旁/头顶常驻 3 格过热热量条（双面贯通设计，P1/P2 正背视角均清晰可见 3 格分隔）
-    const heatBg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.84, 0.2, 0.04),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.92 }),
-    );
-    heatBg.position.set(0, 2.06, 0);
-    heatBg.renderOrder = 4;
-    this.root.add(heatBg);
-    const pipGeo = new THREE.BoxGeometry(0.22, 0.12, 0.09);
-    for (let i = 0; i < 3; i++) {
-      const pip = new THREE.Mesh(
-        pipGeo,
-        new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.96 }),
-      );
-      pip.position.set(-0.26 + i * 0.26, 2.06, 0);
-      pip.renderOrder = 5;
-      this.root.add(pip);
-      this.heatPips.push(pip);
-    }
-
-    // 过热禁用期头顶清晰红色警告闪烁标（正立警告三角 + 叹号）
-    const warnFrame = new THREE.Mesh(
-      new THREE.RingGeometry(0.18, 0.26, 3),
-      new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide }),
-    );
-    warnFrame.rotation.z = Math.PI / 2;
-    this.overheatWarnGroup.add(warnFrame);
-    const bang = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.14, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    bang.position.y = 0.015;
-    this.overheatWarnGroup.add(bang);
-    const dot = new THREE.Mesh(
-      new THREE.BoxGeometry(0.055, 0.045, 0.03),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    dot.position.y = -0.075;
-    this.overheatWarnGroup.add(dot);
-    this.overheatWarnGroup.position.set(0, 2.42, 0);
-    this.overheatWarnGroup.visible = false;
-    this.root.add(this.overheatWarnGroup);
-
-    // 极寒企鹅必杀：半透明折射大冰块
+    // 极寒企鹅必杀未精确接中：半透明折射大冰块
     this.frozenCubeMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.38, 1.78, 1.38),
+      new THREE.BoxGeometry(1.42, 1.82, 1.42),
       new THREE.MeshPhysicalMaterial({
         color: 0x7dd3fc,
         emissive: 0x0ea5e9,
-        emissiveIntensity: 0.25,
+        emissiveIntensity: 0.35,
         roughness: 0.08,
         metalness: 0.05,
         transmission: 0.5,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.66,
       }),
     );
-    this.frozenCubeMesh.position.y = 0.92;
+    this.frozenCubeMesh.position.y = 0.94;
     this.frozenCubeMesh.visible = false;
     this.root.add(this.frozenCubeMesh);
+
+    // 烈焰墨墨姬必杀未精确接中：周身灼烧跳动火焰环
+    const flameMatOuter = new THREE.MeshBasicMaterial({
+      color: 0xf55b00,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flameMatInner = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.52 + (i % 2) * 0.18, 7),
+        i % 2 === 0 ? flameMatOuter : flameMatInner,
+      );
+      cone.position.set(Math.cos(a) * 0.56, 0.55 + (i % 3) * 0.28, Math.sin(a) * 0.56);
+      this.burnFlameGroup.add(cone);
+    }
+    this.burnFlameGroup.visible = false;
+    this.root.add(this.burnFlameGroup);
 
     // 烈焰墨墨姬大招贴墙晕眩立体金星
     const starMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
@@ -673,7 +653,7 @@ export class CharacterRig {
     this.starGroup.visible = false;
     this.root.add(this.starGroup);
 
-    // 机甲大招触电青色电弧
+    // 超频机甲大招触电青色电弧
     const arcMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
     for (let i = 0; i < 5; i++) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.45 + (i % 2) * 0.14, 0.025, 6, 16), arcMat);
@@ -715,11 +695,24 @@ export class CharacterRig {
     this.hitFlashTimer = Math.max(this.hitFlashTimer, duration);
   }
 
+  // 第一视角必杀特写期间隐藏易遮挡镜头的角色头部/躯干，保留前景持拍与必杀光效
+  public setFpvBodyHidden(hidden: boolean): void {
+    this.fpvBodyHidden = hidden;
+    if (this.glbRoot && !this.glbRacketAttachedToSocket) {
+      this.glbRoot.visible = !hidden;
+    }
+    if (this.proceduralParts) {
+      this.proceduralParts.head.visible = !hidden;
+      this.proceduralParts.torsoGroup.visible = !hidden;
+      this.proceduralParts.legL.visible = !hidden;
+      this.proceduralParts.legR.visible = !hidden;
+      this.proceduralParts.armL.visible = !hidden;
+    }
+  }
+
   public setAimArrow(visible: boolean, targetX = 0, targetZ = 0, playerX = 0, playerZ = 0): void {
     this.aimArrowGroup.visible = visible;
     if (!visible || !this.aimPointerGroup) return;
-    // 在角色局部坐标系中：P1 面向 -Z (root.rotation.y = Math.PI)，P2 面向 +Z (root.rotation.y = 0)
-    // 因此局部 +Z 始终指向球网正前方，局部 +X 对 P1 是世界 -X，对 P2 是世界 +X
     const dxWorld = targetX - playerX;
     const dzWorld = targetZ - playerZ;
     const forwardDist = Math.max(0.4, this.playerIndex === 0 ? -dzWorld : dzWorld);
@@ -753,21 +746,23 @@ export class CharacterRig {
     this.glbMixer = null;
     this.glbActions.clear();
     this.glbRacket = null;
+    this.glbRacketAttachedToSocket = false;
     this.hitFlashTimer = 0;
 
     this.proceduralParts = buildProceduralCharacter(charId);
+    this.proceduralParts.racket.scale.setScalar(this.racketScaleCur);
     this.modelContainer.add(this.proceduralParts.root);
     this.collectFlashMaterials(this.proceduralParts.root);
     this.magnetHaloMesh.visible = charId === 'mecha';
     this.ultPillar.outerMat.color.setHex(CHARACTERS[charId].accentColor);
     this.ultPillar.ringMat.color.setHex(CHARACTERS[charId].accentColor);
+    this.setFpvBodyHidden(this.fpvBodyHidden);
   }
 
   public attachGlbModel(gltfScene: THREE.Object3D, animations: THREE.AnimationClip[], charId: CharacterId): void {
     if (this.charId !== charId) return;
     const cloned = gltfScene.clone(true);
 
-    // 自动归一化身高至 1.65，脚底对齐 y = 0
     const box = new THREE.Box3().setFromObject(cloned);
     const size = new THREE.Vector3();
     box.getSize(size);
@@ -787,7 +782,6 @@ export class CharacterRig {
       if (mesh.isMesh && mesh.material) {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        // 克隆材质实例，避免 P1/P2 选用同一角色时受击瞬闪互相串色
         if (Array.isArray(mesh.material)) {
           mesh.material = mesh.material.map((m) => m.clone());
         } else {
@@ -798,7 +792,7 @@ export class CharacterRig {
           if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const sm = m as THREE.MeshStandardMaterial;
             sm.envMapIntensity = 0.55;
-            sm.side = THREE.DoubleSide; // 兼容切片边缘薄片面
+            sm.side = THREE.DoubleSide;
           }
         }
       }
@@ -807,12 +801,13 @@ export class CharacterRig {
     const animPivot = new THREE.Group();
     animPivot.add(cloned);
 
-    // 查找标准挂点并挂接独立球拍枢轴，便于静态 .glb 完整左右挥拍
     const racket = createRacketMesh(CHARACTERS[charId].accentColor);
+    racket.scale.setScalar(this.racketScaleCur);
     const racketPivot = new THREE.Group();
     const socketR = cloned.getObjectByName('Socket_Racket_R');
     if (socketR) {
       socketR.add(racket);
+      this.glbRacketAttachedToSocket = true;
     } else {
       const [rx, ry, rz] = RACKET_REST_OFFSETS[charId];
       racketPivot.position.set(rx, ry, rz);
@@ -820,6 +815,7 @@ export class CharacterRig {
       racket.rotation.set(0.85, 0, -0.2);
       racketPivot.add(racket);
       animPivot.add(racketPivot);
+      this.glbRacketAttachedToSocket = false;
     }
 
     this.modelContainer.clear();
@@ -830,6 +826,7 @@ export class CharacterRig {
     this.glbRacket = racket;
     this.modelContainer.add(animPivot);
     this.collectFlashMaterials(animPivot);
+    this.setFpvBodyHidden(this.fpvBodyHidden);
 
     if (animations.length > 0) {
       this.glbMixer = new THREE.AnimationMixer(cloned);
@@ -851,8 +848,13 @@ export class CharacterRig {
     }
   }
 
+  // 支持超频乱斗同类卡牌线性叠加放大（1.0 -> 1.25 -> 1.50 -> 1.75 ...）
   public setRacketScale(scale: number): void {
-    this.racketScaleTarget = scale;
+    this.racketScaleTarget = Math.max(0.6, Math.min(3.5, scale));
+  }
+
+  public getRacketScale(): number {
+    return this.racketScaleTarget;
   }
 
   public updateVisuals(
@@ -861,17 +863,19 @@ export class CharacterRig {
     chargeSide: 'left' | 'right' | 'dual' | null,
     chargeDepth: number,
     ultReady: boolean,
-    heat: number,
-    overheated: boolean,
+    _heat: number,
+    _overheated: boolean,
     frozen: boolean,
     hitWall: boolean,
     shocked: boolean,
     ultChanneling = false,
+    burning = false,
+    fpvUltActive = false,
   ): void {
     this.elapsed += dt;
     this.racketScaleCur += (this.racketScaleTarget - this.racketScaleCur) * Math.min(1, dt * 12);
 
-    // 受击 2~3 帧纯白/红橙瞬闪（街霸 6 扎实打击感）
+    // 受击 2~3 帧纯白/红橙瞬闪
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
       const flashing = this.hitFlashTimer > 0;
@@ -889,32 +893,32 @@ export class CharacterRig {
     if (this.animTimer > 0) {
       this.animTimer = Math.max(0, this.animTimer - dt);
       if (this.animTimer === 0 && !frozen && !hitWall && !shocked) {
-        this.activeAnim = moveLen > 0.15 ? 'Run' : 'Idle';
+        this.activeAnim = ultChanneling ? 'UltCharge' : moveLen > 0.15 ? 'Run' : 'Idle';
       }
     } else if (!frozen && !hitWall && !shocked) {
-      if (chargeSide === 'dual') this.activeAnim = 'Block';
+      if (ultChanneling) this.activeAnim = 'UltCharge';
       else if (chargeSide === 'left') this.activeAnim = 'Charge_L';
       else if (chargeSide === 'right') this.activeAnim = 'Charge_R';
       else this.activeAnim = moveLen > 0.15 ? 'Run' : 'Idle';
     }
 
-    // 脚下线性扳机力度弧（青蓝 30%~65% / 橙红 ≥85%）
-    if (chargeSide !== null && chargeDepth > 0.1) {
+    // 脚下线性扳机力度弧（LT 青蓝 / RT ≥80% 橙红）
+    if (chargeSide !== null && chargeSide !== 'dual' && chargeDepth > 0.1 && !fpvUltActive) {
       this.chargeArcMesh.visible = true;
       const s = 0.72 + chargeDepth * 0.65;
       this.chargeArcMesh.scale.set(s, 1, s);
       const mat = this.chargeArcMesh.material as THREE.MeshBasicMaterial;
-      if (chargeDepth >= 0.85) mat.color.setHex(0xf55b00);
-      else if (chargeDepth >= 0.3) mat.color.setHex(0x22d3ee);
-      else mat.color.setHex(0xe2e8f0);
+      if (chargeSide === 'left') mat.color.setHex(0x22d3ee);
+      else if (chargeDepth >= 0.8) mat.color.setHex(0xf55b00);
+      else mat.color.setHex(0xfb923c);
       mat.opacity = 0.45 + chargeDepth * 0.5;
     } else {
       this.chargeArcMesh.visible = false;
     }
 
     // 满能量脚下光环
-    this.ultHaloMesh.visible = ultReady;
-    if (ultReady) {
+    this.ultHaloMesh.visible = ultReady && !fpvUltActive;
+    if (this.ultHaloMesh.visible) {
       const pulse = 1 + Math.sin(this.elapsed * 8) * 0.08;
       this.ultHaloMesh.scale.set(pulse, 1, pulse);
     }
@@ -925,7 +929,7 @@ export class CharacterRig {
       this.ultPillar.group.rotation.y += dt * 5.2;
       const pScale = 0.92 + Math.sin(this.elapsed * 22) * 0.1;
       this.ultPillar.group.scale.set(pScale, 1 + Math.sin(this.elapsed * 16) * 0.12, pScale);
-      this.ultPillar.outerMat.opacity = 0.3 + Math.sin(this.elapsed * 18) * 0.12;
+      this.ultPillar.outerMat.opacity = fpvUltActive ? 0.2 : 0.3 + Math.sin(this.elapsed * 18) * 0.12;
     }
 
     const showMechaHolo = ultChanneling && this.charId === 'mecha';
@@ -935,53 +939,47 @@ export class CharacterRig {
       const inner = this.mechaHoloScope.getObjectByName('holo_inner');
       if (outer) outer.rotation.z += dt * 3.8;
       if (inner) inner.rotation.z -= dt * 5.6;
-      const s = 0.94 + Math.sin(this.elapsed * 18) * 0.06;
+      const s = fpvUltActive ? 0.68 + Math.sin(this.elapsed * 18) * 0.04 : 0.94 + Math.sin(this.elapsed * 18) * 0.06;
       this.mechaHoloScope.scale.setScalar(s);
     }
 
-    // 机甲磁吸光环微旋
+    // 机甲磁吸光环微旋（同步受球拍增大卡牌影响）
     if (this.magnetHaloMesh.visible) {
-      const pulse = 1 + Math.sin(this.elapsed * 3.5) * 0.03;
+      const pulse = (1 + Math.sin(this.elapsed * 3.5) * 0.03) * Math.min(2.2, this.racketScaleCur);
       this.magnetHaloMesh.scale.set(pulse, 1, pulse);
     }
 
-    // 3 格过热热量条 + 过热禁用期头顶清晰红闪警告
-    const warnBlink = Math.sin(this.elapsed * 20) > 0;
-    for (let i = 0; i < 3; i++) {
-      const mat = this.heatPips[i].material as THREE.MeshBasicMaterial;
-      if (overheated) {
-        mat.color.setHex(warnBlink ? 0xef4444 : 0x7f1d1d);
-        mat.opacity = 1.0;
-        const ps = warnBlink ? 1.18 : 0.95;
-        this.heatPips[i].scale.set(ps, ps, 1);
-      } else if (i < heat) {
-        mat.color.setHex(i === 2 ? 0xef4444 : 0xf97316);
-        mat.opacity = 0.95;
-        this.heatPips[i].scale.set(1, 1, 1);
-      } else {
-        mat.color.setHex(0x64748b);
-        mat.opacity = 0.92;
-        this.heatPips[i].scale.set(1, 1, 1);
-      }
-    }
-    this.overheatWarnGroup.visible = overheated;
-    if (overheated) {
-      const ws = warnBlink ? 1.16 : 0.86;
-      this.overheatWarnGroup.scale.setScalar(ws);
-      this.overheatWarnGroup.position.y = 2.42 + Math.sin(this.elapsed * 14) * 0.06;
+    // 负面状态 3D 特效：冰块 / 灼烧火焰 / 金星 / 触电电弧
+    this.frozenCubeMesh.visible = frozen;
+    if (frozen) {
+      const icePulse = 1 + Math.sin(this.elapsed * 16) * 0.025;
+      this.frozenCubeMesh.scale.set(icePulse, 1, icePulse);
     }
 
-    // 冰块 / 金星 / 触电特效
-    this.frozenCubeMesh.visible = frozen;
+    this.burnFlameGroup.visible = burning;
+    if (burning) {
+      this.burnFlameGroup.rotation.y += dt * 7.5;
+      const children = this.burnFlameGroup.children;
+      for (let i = 0; i < children.length; i++) {
+        const c = children[i];
+        const flicker = 0.78 + Math.sin(this.elapsed * 24 + i * 1.3) * 0.32;
+        c.scale.set(1, flicker, 1);
+      }
+    }
+
     this.starGroup.visible = hitWall;
     if (hitWall) {
       this.starGroup.rotation.y += dt * 6;
     }
+
     this.shockArcGroup.visible = shocked;
     if (shocked) {
       this.shockArcGroup.rotation.y += dt * 16;
       this.modelContainer.position.x = (Math.random() - 0.5) * 0.14;
       this.modelContainer.position.y = Math.abs(Math.sin(this.elapsed * 34)) * 0.24;
+    } else if (frozen) {
+      this.modelContainer.position.x = Math.sin(this.elapsed * 42) * 0.025;
+      this.modelContainer.position.y = 0;
     } else {
       this.modelContainer.position.x = 0;
       this.modelContainer.position.y = 0;
@@ -1066,6 +1064,33 @@ export class CharacterRig {
           if (rp) {
             rp.position.set(0.32, 0.92, 0.45);
             rp.rotation.set(-1.15, 0.9, -0.85);
+          }
+          break;
+        }
+        case 'PerfectParry': {
+          pv.position.y = 0.12;
+          pv.rotation.y = 0.72;
+          pv.scale.set(1.08, 1.06, 1.08);
+          if (rp) {
+            rp.position.set(0.18, 1.05, 0.62);
+            rp.rotation.set(-1.25, 0.55, -0.45);
+          }
+          break;
+        }
+        case 'UltCharge': {
+          const vib = Math.sin(this.elapsed * 32) * 0.03;
+          pv.position.y = fpvUltActive ? 0 : 0.08 + vib;
+          pv.rotation.x = fpvUltActive ? 0 : -0.14;
+          pv.scale.set(1.04, 1.04, 1.04);
+          if (rp) {
+            if (fpvUltActive) {
+              // 第一视角前景持拍蓄力特写位姿（位于眼部右前方，清晰可见拍面高举震颤）
+              rp.position.set(0.54 + vib, 0.88 + vib * 0.6, 0.78);
+              rp.rotation.set(-0.32 + vib * 1.5, -0.58, -0.42);
+            } else {
+              rp.position.set(0.52, 1.24, 0.22);
+              rp.rotation.set(-0.55, -0.5, -0.68);
+            }
           }
           break;
         }
@@ -1165,6 +1190,22 @@ export class CharacterRig {
         p.body.rotation.y = 0.72;
         p.armR.rotation.set(-1.25, 0.7, -0.55);
         p.racket.rotation.set(1.25, -0.2, -0.2);
+        break;
+      }
+      case 'PerfectParry': {
+        p.body.position.y = 0.82;
+        p.body.rotation.y = 0.85;
+        p.armR.rotation.set(-1.35, 0.65, -0.35);
+        p.racket.rotation.set(1.32, -0.15, -0.15);
+        break;
+      }
+      case 'UltCharge': {
+        const vib = Math.sin(this.elapsed * 32) * 0.04;
+        p.body.position.y = 0.78 + vib;
+        p.body.rotation.x = -0.14;
+        p.armL.rotation.set(-0.8, 0.3, 0.45);
+        p.armR.rotation.set(-0.95 + vib, -0.42, -0.55);
+        p.racket.rotation.set(0.42, -0.2, -0.25);
         break;
       }
       case 'Block': {

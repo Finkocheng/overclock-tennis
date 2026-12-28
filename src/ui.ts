@@ -4,11 +4,14 @@ import {
   AI_ORDER,
   CHARACTER_ORDER,
   CHARACTERS,
+  CHIP_RACKET_SCALE_STEP,
   CHIPS,
+  ChipId,
   GameHUDState,
   PlayerIndex,
   PlayerRuntimeHUD,
   Vec2,
+  countChipStacks,
 } from './types';
 
 function renderStickSvg(pos: Vec2, trail: Vec2[], accent: string): string {
@@ -32,6 +35,16 @@ function renderStickSvg(pos: Vec2, trail: Vec2[], accent: string): string {
     ${pts}
     <circle cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="4.8" fill="${accent}" stroke="#fff" stroke-width="1.2"/>
   </svg>`;
+}
+
+function summarizeChipStacks(chips: readonly ChipId[]): Array<{ id: ChipId; count: number }> {
+  const order: ChipId[] = [];
+  const map = new Map<ChipId, number>();
+  for (const cid of chips) {
+    if (!map.has(cid)) order.push(cid);
+    map.set(cid, (map.get(cid) ?? 0) + 1);
+  }
+  return order.map((id) => ({ id, count: map.get(id) ?? 1 }));
 }
 
 export class UIManager {
@@ -75,7 +88,7 @@ export class UIManager {
     else if (action === 'ready-toggle') this.game.togglePlayerReady(idx);
     else if (action === 'skip-calib') this.game.skipMotionCalibration(idx);
     else if (action === 'start-now') this.game.startMatch();
-    else if (action === 'pick-chip') this.game.pickChip(idx, target.dataset.chip as 'giant_racket' | 'triple_ball' | 'trigger_overload' | 'mega_bomb');
+    else if (action === 'pick-chip') this.game.pickChip(idx, target.dataset.chip as ChipId);
     else if (action === 'rematch') this.game.startMatch();
     else if (action === 'back-ready') this.game.enterReady(this.game.getPlayMode());
     else if (action === 'mute') this.game.toggleMute();
@@ -115,7 +128,7 @@ export class UIManager {
       return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}|${t?.active ? 1 : 0}|${t?.freePractice ? 1 : 0}|${t?.maskOpen ? 1 : 0}|${t?.step ?? ''}|${t?.highlightHud ? 1 : 0}`;
     }
     if (state.screen === 'chip_select') {
-      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}`;
+      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${p0.chips.length}|${p1.chips.length}`;
     }
     return `over|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}`;
   }
@@ -133,7 +146,6 @@ export class UIManager {
       return;
     }
 
-    // 仅原地更新高频数据，绝不销毁按钮/滑条 DOM，彻底杜绝吞点击
     if (state.screen === 'onboarding') this.patchOnboarding(state);
     else if (state.screen === 'home') this.patchHome(state);
     else if (state.screen === 'ready') this.patchReady(state);
@@ -145,7 +157,7 @@ export class UIManager {
     const padLabel =
       state.connectedGamepads > 0
         ? `已连接 ${state.connectedGamepads} 个手柄`
-        : '未检测到手柄（可用 WASD + Q/E + 空格体验）';
+        : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格体验）';
     this.root.innerHTML = `
       <div class="overlay onboarding-overlay">
         <div class="top-chip-row">
@@ -159,11 +171,11 @@ export class UIManager {
           <p class="ob-desc">对面陪练发球来袭时，屏幕会切出聚光蒙版，手把手带您在实战里练完 6 项核心操作。</p>
           <div class="ob-steps">
             <div><b>1</b> 移动接球走位</div>
-            <div><b>2</b> 180° 精准瞄准</div>
-            <div><b>3</b> 半程控力生冰</div>
-            <div><b>4</b> 满程踩底暴扣</div>
-            <div><b>5</b> 格挡与过热槽</div>
-            <div><b>6</b> 满能超频必杀</div>
+            <div><b>2</b> RS 2D 落点光标</div>
+            <div><b>3</b> LT 青蓝切削生冰</div>
+            <div><b>4</b> RT 满程踩底暴扣</div>
+            <div><b>5</b> 极窄窗口反制必杀</div>
+            <div><b>6</b> 第一视角超频必杀</div>
           </div>
           <div class="ob-actions">
             <button class="btn-primary ${state.onboardingCursor === 0 ? 'focused' : ''}" data-action="start-tutorial">
@@ -172,7 +184,7 @@ export class UIManager {
             </button>
             <button class="btn-secondary ${state.onboardingCursor === 1 ? 'focused' : ''}" data-action="skip-tutorial">
               <span class="btn-big">跳过，进入首页</span>
-              <span class="btn-tip">随时可在首页顶部重玩教学</span>
+              <span class="btn-tip">随时可在首页与暂停菜单重玩教学</span>
             </button>
           </div>
           <div class="ob-foot">方向键 / 摇杆选择 · A / Enter 确认 · B / Esc 跳过</div>
@@ -187,7 +199,7 @@ export class UIManager {
       const label =
         state.connectedGamepads > 0
           ? `已连接 ${state.connectedGamepads} 个手柄`
-          : '未检测到手柄（可用 WASD + Q/E + 空格体验）';
+          : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格体验）';
       if (badge.textContent !== label) badge.textContent = label;
       badge.className = `badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}`;
     }
@@ -197,7 +209,7 @@ export class UIManager {
     const padLabel =
       state.connectedGamepads > 0
         ? `已连接 ${state.connectedGamepads} 个手柄`
-        : '未检测到手柄（可用 WASD + Q/E + 空格预览）';
+        : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格预览）';
     this.root.innerHTML = `
       <div class="overlay home-overlay">
         <div class="top-chip-row">
@@ -207,7 +219,7 @@ export class UIManager {
         </div>
         <div class="home-hero">
           <h1 class="home-title">超频网球</h1>
-          <p class="home-sub">RS 左右落点 · LT 青蓝切削 · RT 橙红暴扣 · 握把包络震动</p>
+          <p class="home-sub">RS 2D 落点光标 · 极窄窗口反制必杀 · 第一视角必杀演出 · 乱斗卡牌叠加</p>
           <div class="home-cta-row three-col">
             <button class="btn-primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
               <span class="btn-big">单人挑战</span>
@@ -225,10 +237,10 @@ export class UIManager {
           <div class="key-strip">
             <span>菜单：点击 / 方向键 / 摇杆 + A·Enter</span>
             <span>移动：LS / WASD</span>
-            <span>左右落点：RS / J·L</span>
+            <span>2D 落点光标：RS / 鼠标·IJKL</span>
             <span>切削：LT / Q</span>
             <span>暴扣：RT / E</span>
-            <span>格挡·必杀：LT+RT / 空格</span>
+            <span>满能必杀：LT+RT / 空格</span>
           </div>
         </div>
       </div>
@@ -241,7 +253,7 @@ export class UIManager {
       const label =
         state.connectedGamepads > 0
           ? `已连接 ${state.connectedGamepads} 个手柄`
-          : '未检测到手柄（可用 WASD + Q/E + 空格预览）';
+          : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格预览）';
       if (badge.textContent !== label) badge.textContent = label;
       badge.classList.toggle('ok', state.connectedGamepads > 0);
     }
@@ -377,12 +389,13 @@ export class UIManager {
 
   private renderHudWidget(p: PlayerRuntimeHUD, idx: PlayerIndex, elevated = false): string {
     const accent = idx === 0 ? '#00d4ff' : '#f55b00';
+    const stackedChips = summarizeChipStacks(p.chips);
     return `
       <div class="hw-hud ${idx === 0 ? 'left' : 'right'} ${elevated ? 'tut-elevated' : ''}" style="--accent:${accent}">
         <div class="hw-row">
           <div class="hw-meta">
             <span class="hw-name">P${idx + 1} ${CHARACTERS[p.charId].name}</span>
-            <span class="hw-heat">过热 <span id="hw-heat-${idx}"><span class="heat-pip"></span><span class="heat-pip"></span><span class="heat-pip"></span></span></span>
+            <span id="hw-status-${idx}" class="hw-status-pill" style="display:none"></span>
           </div>
           <span id="hw-flash-${idx}" class="hw-flash" style="display:none"></span>
         </div>
@@ -419,7 +432,16 @@ export class UIManager {
               </div>`
             : ''
         }
-        ${p.chips.length > 0 ? `<div class="chip-tags">${p.chips.map((c) => `<span style="border-color:${CHIPS[c].color}">${CHIPS[c].name}</span>`).join('')}</div>` : ''}
+        ${
+          stackedChips.length > 0
+            ? `<div class="chip-tags">${stackedChips
+                .map(
+                  ({ id, count }) =>
+                    `<span style="border-color:${CHIPS[id].color}">${CHIPS[id].name}${count > 1 ? ` <b>×${count}</b>` : ''}</span>`,
+                )
+                .join('')}</div>`
+            : ''
+        }
         <div id="hw-warn-${idx}" class="hud-warn" style="display:none">当前连接不支持网页震动（建议有线/2.4G XInput）</div>
       </div>
     `;
@@ -512,7 +534,7 @@ export class UIManager {
           <button class="btn-tiny" data-action="skip-tutorial">回首页</button>
         </div>
       </div>
-      <div class="practice-hint">LT / Q 青蓝切削 · RT / E 低平暴扣（≥80%满程） · RS / J·L 左右落点 · LT+RT / 空格 格挡/必杀 · LB/RB 换角色</div>
+      <div class="practice-hint">RS/IJKL 2D落点光标 · LT/Q 青蓝切削 · RT/E 低平暴扣 · 精确时机单按反制必杀 · 满能 LT+RT 第一视角必杀 · LB/RB 换角色</div>
     `;
   }
 
@@ -523,7 +545,29 @@ export class UIManager {
     this.root.innerHTML = `
       <div class="play-hud">
         ${isSplit ? '<div class="split-divider"></div>' : ''}
-        <div id="ult-alert" class="ult-alert" style="display:none"><span>准备格挡！(LT + RT)</span></div>
+        <div id="ult-fpv-overlay" class="ult-fpv-overlay" style="display:none">
+          <div class="fpv-bar top"></div>
+          <div class="fpv-speedlines"></div>
+          <div id="fpv-badge" class="fpv-badge">
+            <span id="fpv-tag">第一视角必杀特写</span>
+            <strong id="fpv-name"></strong>
+            <small>推动 RS / 鼠标精调 2D 落点</small>
+          </div>
+          <div class="fpv-bar bottom"></div>
+        </div>
+        <div id="debuff-vignette-0" class="debuff-vignette" style="display:none">
+          <span id="debuff-msg-0"></span>
+        </div>
+        ${isSplit ? '<div id="debuff-vignette-1" class="debuff-vignette half-right" style="display:none"><span id="debuff-msg-1"></span></div>' : ''}
+        <div id="ult-alert" class="ult-alert" style="display:none">
+          <div class="parry-alert-box">
+            <span id="ult-alert-text">必杀来袭！等待金圈贴合精准出拍 (LT / RT)</span>
+            <div class="parry-meter-track">
+              <div class="parry-meter-sweet"></div>
+              <div id="parry-meter-fill" class="parry-meter-fill" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
         <div class="score-topbar ${hudElevated ? 'tut-elevated-bar' : ''}">
           <div class="top-left-tools">
             <button class="btn-tiny" data-action="pause-toggle">暂停</button>
@@ -564,7 +608,7 @@ export class UIManager {
         </div>
         <div id="energy-pops" class="energy-pops"></div>
         <div id="first-tip" class="first-match-tip" style="display:none">
-          LT/Q 青蓝切削 · RT/E 橙红暴扣(≥80%) · RS 左右落点 · LT+RT 格挡/必杀
+          RS/鼠标 2D 落点光标 · LT/Q 青蓝切削 · RT/E 橙红暴扣(≥80%) · 精确时机单按反制必杀 · 满能 LT+RT 必杀特写
         </div>
         ${this.renderHudWidget(state.players[0], 0, hudElevated)}
         ${isSplit || !state.players[1].isAi ? this.renderHudWidget(state.players[1], 1) : ''}
@@ -584,19 +628,81 @@ export class UIManager {
     const s2 = document.getElementById('sc-p2');
     if (s2) s2.textContent = String(state.players[1].score);
     const rallyEl = document.getElementById('sc-rally');
-    if (rallyEl) {
+    if (rallyEl && !state.tutorial?.active) {
       rallyEl.textContent = state.rallyCount > 0 ? `${state.rallyCount} 拍 · ${tierNames[state.ballTier]}` : '待发球';
     }
     const fpsEl = document.getElementById('fps-badge');
     if (fpsEl) fpsEl.textContent = `${state.fps} FPS`;
 
+    // 第一视角必杀特写电影级遮幅与名牌
+    const fpvEl = document.getElementById('ult-fpv-overlay');
+    if (fpvEl) {
+      const cin = state.ultCinematic;
+      const showFpv = !!cin?.active && !(state.playMode === '1p' && cin.owner === 1);
+      if (showFpv && cin) {
+        const spec = CHARACTERS[cin.charId];
+        fpvEl.style.display = 'block';
+        fpvEl.style.setProperty('--fpv-accent', spec.accentHex);
+        const halfCls = isSplit ? (cin.owner === 0 ? 'half-left' : 'half-right') : 'full';
+        const phaseCls = `phase-${cin.phase}`;
+        fpvEl.className = `ult-fpv-overlay ${halfCls} ${phaseCls}`;
+        const alpha = cin.phase === 'recover' ? Math.max(0, 1 - cin.progress) : 1;
+        fpvEl.style.opacity = alpha.toFixed(2);
+        const nameEl = document.getElementById('fpv-name');
+        if (nameEl) nameEl.textContent = spec.ultName;
+        const tagEl = document.getElementById('fpv-tag');
+        if (tagEl) {
+          tagEl.textContent = cin.phase === 'release' ? '⚡ 必杀发射！' : `${spec.name} · 第一视角特写`;
+        }
+      } else {
+        fpvEl.style.display = 'none';
+      }
+    }
+
+    // 精确时机反制必杀预警条
     const alertEl = document.getElementById('ult-alert');
     if (alertEl) {
-      if (state.alertDefenderIndex !== null) {
+      const defIdx = state.alertDefenderIndex;
+      const showAlert = defIdx !== null && !(state.playMode === '1p' && defIdx === 1);
+      if (showAlert && defIdx !== null) {
+        const defPlayer = state.players[defIdx];
+        const inPerfect = !!defPlayer.parryWindowActive;
+        const progPct = Math.round(Math.max(0, Math.min(1, state.parryAlertProgress ?? defPlayer.parryProgress ?? 0)) * 100);
         alertEl.style.display = 'flex';
-        alertEl.className = `ult-alert ${isSplit ? (state.alertDefenderIndex === 0 ? 'half-left' : 'half-right') : 'full'}`;
+        alertEl.className = `ult-alert ${isSplit ? (defIdx === 0 ? 'half-left' : 'half-right') : 'full'} ${inPerfect ? 'is-perfect' : ''}`;
+        const txtEl = document.getElementById('ult-alert-text');
+        if (txtEl) {
+          txtEl.textContent = inPerfect
+            ? '⚡ 极窄窗口命中！立刻按 LT / RT 反制！'
+            : '必杀来袭！盯紧金圈贴合瞬间单按 LT / RT 反制';
+        }
+        const fillEl = document.getElementById('parry-meter-fill');
+        if (fillEl) fillEl.style.width = `${progPct}%`;
       } else {
         alertEl.style.display = 'none';
+      }
+    }
+
+    // 负面效果屏幕边缘视觉反馈（冰冻 / 灼烧 / 感电）
+    const debuffPlayers: PlayerIndex[] = isSplit ? [0, 1] : [0];
+    for (const idx of debuffPlayers) {
+      const vig = document.getElementById(`debuff-vignette-${idx}`);
+      const msg = document.getElementById(`debuff-msg-${idx}`);
+      if (!vig) continue;
+      const p = state.players[idx];
+      const dt = p.debuffType ?? 'none';
+      if (dt !== 'none' && (p.debuffTimer ?? 0) > 0) {
+        vig.style.display = 'flex';
+        const halfCls = isSplit ? (idx === 0 ? 'half-left' : 'half-right') : 'full';
+        vig.className = `debuff-vignette ${halfCls} debuff-${dt}`;
+        if (msg) {
+          const sec = (p.debuffTimer ?? 0).toFixed(1);
+          if (dt === 'frozen') msg.textContent = `❄ 遭到冰冻 ${sec}s · 狂晃左摇杆可提前震碎`;
+          else if (dt === 'burn') msg.textContent = `🔥 烈焰灼烧 ${sec}s · 移速大幅降低`;
+          else msg.textContent = `⚡ 高压感电 ${sec}s · 麻痹脱拍`;
+        }
+      } else {
+        vig.style.display = 'none';
       }
     }
 
@@ -621,7 +727,6 @@ export class UIManager {
       }
     }
 
-    // 线性扳机大字爆评（原地更新，不销毁按钮 DOM）
     const calloutEl = document.getElementById('hit-callout');
     if (calloutEl) {
       if (state.callout && state.callout.remaining > 0) {
@@ -650,7 +755,6 @@ export class UIManager {
       }
     }
 
-    // 首次进局 3 秒极简操作提示条
     const tipEl = document.getElementById('first-tip');
     if (tipEl) {
       if (state.showFirstMatchTip && state.firstMatchTipOpacity > 0.01) {
@@ -661,7 +765,6 @@ export class UIManager {
       }
     }
 
-    // 实战教学蒙版聚光位置与实时线性力度槽原地更新（绝不销毁 DOM）
     const tut = state.tutorial;
     if (tut?.active && tut.maskOpen && !tut.freePractice) {
       const maskEl = document.getElementById('tut-mask');
@@ -689,7 +792,6 @@ export class UIManager {
       }
     }
 
-    // 顶部比分栏两侧醒目大号常驻能量槽原地更新
     for (const idx of [0, 1] as PlayerIndex[]) {
       const p = state.players[idx];
       const pct = Math.round(Math.max(0, Math.min(100, p.energy)));
@@ -704,7 +806,6 @@ export class UIManager {
       if (ultEl) ultEl.style.display = full ? 'block' : 'none';
     }
 
-    // 每次涨能飘字原地更新
     const popsWrap = document.getElementById('energy-pops');
     if (popsWrap) {
       popsWrap.innerHTML = state.energyPops
@@ -722,11 +823,14 @@ export class UIManager {
       const p = state.players[idx];
       const accent = idx === 0 ? '#00d4ff' : '#f55b00';
 
-      const heatWrap = document.getElementById(`hw-heat-${idx}`);
-      if (heatWrap) {
-        const pips = heatWrap.children;
-        for (let i = 0; i < Math.min(3, pips.length); i++) {
-          pips[i].className = `heat-pip ${p.overheated ? 'over' : i < p.heat ? 'on' : ''}`;
+      const statusEl = document.getElementById(`hw-status-${idx}`);
+      if (statusEl) {
+        if (p.statusTag) {
+          statusEl.style.display = 'inline-block';
+          statusEl.textContent = p.statusTag;
+          statusEl.className = `hw-status-pill st-${p.debuffType ?? 'none'}`;
+        } else {
+          statusEl.style.display = 'none';
         }
       }
 
@@ -750,7 +854,7 @@ export class UIManager {
       const ltFill = document.getElementById(`hw-lt-fill-${idx}`);
       if (ltFill) {
         ltFill.style.width = `${ltPct}%`;
-        ltFill.className = `trig-fill ${p.input.lt >= 0.85 ? 'hot' : p.input.lt >= 0.3 ? 'mid' : ''}`;
+        ltFill.className = `trig-fill ${p.input.lt >= 0.2 ? 'mid' : ''}`;
       }
       const ltTxt = document.getElementById(`hw-lt-txt-${idx}`);
       if (ltTxt) ltTxt.textContent = `${ltPct}%`;
@@ -759,7 +863,7 @@ export class UIManager {
       const rtFill = document.getElementById(`hw-rt-fill-${idx}`);
       if (rtFill) {
         rtFill.style.width = `${rtPct}%`;
-        rtFill.className = `trig-fill ${p.input.rt >= 0.85 ? 'hot' : p.input.rt >= 0.3 ? 'mid' : ''}`;
+        rtFill.className = `trig-fill ${p.input.rt >= 0.8 ? 'hot' : p.input.rt >= 0.3 ? 'mid' : ''}`;
       }
       const rtTxt = document.getElementById(`hw-rt-txt-${idx}`);
       if (rtTxt) rtTxt.textContent = `${rtPct}%`;
@@ -789,24 +893,37 @@ export class UIManager {
     const renderSide = (idx: PlayerIndex) => {
       const choices = state.chipChoices[idx];
       const picked = state.chipPicked[idx];
+      const owned = state.players[idx].chips;
       return `
         <div class="chip-panel">
-          <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选择超频芯片</h3>
+          <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选择超频芯片（可叠加）</h3>
           <div class="chip-list">
             ${choices
               .map((cid, ci) => {
                 const c = CHIPS[cid];
+                const curStacks = countChipStacks(owned, cid);
                 const isSelected = picked === cid;
                 const isCursor = state.chipCursor[idx] === ci && picked === null;
+                let stackHint = '';
+                if (curStacks > 0) {
+                  if (cid === 'giant_racket') {
+                    const curScale = Math.round((1 + curStacks * CHIP_RACKET_SCALE_STEP) * 100);
+                    const nextScale = Math.round((1 + (curStacks + 1) * CHIP_RACKET_SCALE_STEP) * 100);
+                    stackHint = `<span class="chip-stack-badge">叠加 ×${curStacks} → ×${curStacks + 1} (${curScale}%→${nextScale}%)</span>`;
+                  } else {
+                    stackHint = `<span class="chip-stack-badge">叠加 ×${curStacks} → ×${curStacks + 1}</span>`;
+                  }
+                }
                 return `<button class="chip-card ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-chip="${cid}">
                   <span class="chip-tag">${c.tag}</span>
+                  ${stackHint}
                   <strong>${c.name}</strong>
                   <p>${c.desc}</p>
                 </button>`;
               })
               .join('')}
           </div>
-          <div class="chip-status">${picked ? `已选：${CHIPS[picked].name}` : '点击卡片或按 A 键确认'}</div>
+          <div class="chip-status">${picked ? `已选：${CHIPS[picked].name}（当前 ×${countChipStacks(owned, picked)}）` : '点击卡片或按 A 键确认（重复选取线性累加）'}</div>
         </div>
       `;
     };

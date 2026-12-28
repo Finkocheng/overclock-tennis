@@ -105,6 +105,44 @@ export class AudioEngine {
     this.noiseBurst(0.16, 0.25, 1800, 0.9);
   }
 
+  public playParrySuccess(): void {
+    this.tone(920, 1680, 0.18, 'triangle', 0.24, 0);
+    this.tone(1380, 2120, 0.22, 'sine', 0.2, 0.03);
+    this.tone(320, 110, 0.22, 'sawtooth', 0.22, 0);
+    this.noiseBurst(0.14, 0.24, 3200, 2.2, 0);
+  }
+
+  public playParryFail(): void {
+    this.tone(220, 72, 0.3, 'sawtooth', 0.24, 0);
+    this.tone(160, 58, 0.28, 'square', 0.16, 0.04);
+    this.noiseBurst(0.24, 0.24, 780, 0.9, 0);
+  }
+
+  public playFpvZoom(): void {
+    this.tone(180, 680, 0.34, 'sine', 0.16, 0);
+    this.tone(360, 1180, 0.32, 'triangle', 0.14, 0.05);
+    this.noiseBurst(0.26, 0.15, 1600, 1.4, 0.02);
+  }
+
+  public playEnergyGain(isHigh = false): void {
+    if (isHigh) {
+      this.tone(740, 1046, 0.08, 'triangle', 0.085, 0);
+    } else {
+      this.tone(587, 740, 0.06, 'sine', 0.065, 0);
+    }
+  }
+
+  public playUltReady(): void {
+    this.tone(587.3, 587.3, 0.09, 'triangle', 0.14, 0);
+    this.tone(880, 880, 0.12, 'triangle', 0.16, 0.07);
+    this.tone(1174.6, 1318.5, 0.2, 'sine', 0.17, 0.14);
+  }
+
+  public playCharSwitch(): void {
+    this.tone(520, 780, 0.07, 'triangle', 0.11, 0);
+    this.tone(780, 1040, 0.08, 'sine', 0.1, 0.04);
+  }
+
   public playBlock(overheated = false): void {
     this.tone(680, 320, 0.16, 'square', 0.15);
     this.tone(1140, 620, 0.12, 'triangle', 0.16);

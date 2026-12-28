@@ -111,6 +111,14 @@ export class TennisBall {
   // 二段弹跳物理参数（确定性落地后弹起）
   public postBounce = false;
   public vel = new THREE.Vector3();
+  private trailHeadCol = new THREE.Color();
+  private trailTailCol = new THREE.Color();
+  private trailTmpCol = new THREE.Color();
+  private trailDir = new THREE.Vector3();
+  private trailSide = new THREE.Vector3();
+  private readonly trailUp = new THREE.Vector3(0, 1, 0);
+  private trailOrtho = new THREE.Vector3();
+  private trailPt = new THREE.Vector3();
 
   public hitCooldown = 0;
 
@@ -319,14 +327,14 @@ export class TennisBall {
     const style = this.getTrailStyle();
     this.trailMat.opacity = style.opacity;
 
-    const headCol = new THREE.Color(style.headColor);
-    const tailCol = new THREE.Color(style.tailColor);
-    const tmpCol = new THREE.Color();
-    const dir = new THREE.Vector3();
-    const side = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
-    const ortho = new THREE.Vector3();
-    const pt = new THREE.Vector3();
+    const headCol = this.trailHeadCol.setHex(style.headColor);
+    const tailCol = this.trailTailCol.setHex(style.tailColor);
+    const tmpCol = this.trailTmpCol;
+    const dir = this.trailDir;
+    const side = this.trailSide;
+    const up = this.trailUp;
+    const ortho = this.trailOrtho;
+    const pt = this.trailPt;
 
     const vertsPerRibbon = TRAIL_POINTS * 2;
 

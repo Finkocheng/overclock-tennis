@@ -1,4 +1,15 @@
-import { AI_CONFIGS, AiDifficulty, HALF_L, HALF_W, SAFE_MARGIN, SwingSide } from './types';
+import {
+  AI_CONFIGS,
+  AIM_MAX_X,
+  AIM_MAX_Z,
+  AIM_MIN_Z,
+  AiDifficulty,
+  HALF_L,
+  HALF_W,
+  PARRY_EARLY_LATE_RADIUS,
+  PARRY_PERFECT_RADIUS,
+  SwingSide,
+} from './types';
 import { TennisBall } from './ball';
 
 export interface AiCommand {
@@ -9,6 +20,7 @@ export interface AiCommand {
   swing: {
     side: SwingSide;
     depth: number;
+    preciseParry?: boolean;
   } | null;
 }
 
@@ -18,6 +30,8 @@ export class AiController {
   private cachedTargetZ = -6.8;
   private mistakeBiasX = 0;
   private lastRallySeen = -1;
+  private ultParryRollBallId = -1;
+  private ultParryWillSucceed = false;
 
   public reset(): void {
     this.reactionTimer = 0;
@@ -25,6 +39,8 @@ export class AiController {
     this.cachedTargetZ = -6.8;
     this.mistakeBiasX = 0;
     this.lastRallySeen = -1;
+    this.ultParryRollBallId = -1;
+    this.ultParryWillSucceed = false;
   }
 
   public update(
@@ -36,7 +52,7 @@ export class AiController {
     balls: TennisBall[],
     rallyCount: number,
     ultReady: boolean,
-    overheated: boolean,
+    _overheated: boolean,
     sweetRadius: number,
     isAiServing: boolean,
     goldenZone: { active: boolean; x: number; z: number } | null,
@@ -102,10 +118,25 @@ export class AiController {
         targetBall.special === 'meteor_ult' ||
         targetBall.special === 'laser_ult';
 
-      if (bd <= sweetRadius + (isUlt ? 0.35 : 0.1) && targetBall.position.y < 3.4) {
-        if (isUlt && !overheated && Math.random() < cfg.blockUltChance) {
-          swing = { side: 'dual', depth: 1.0 };
-        } else if (ultReady && difficulty !== 'novice' && Math.random() < (difficulty === 'overclock' ? 0.55 : 0.25)) {
+      if (isUlt) {
+        if (this.ultParryRollBallId !== targetBall.id) {
+          this.ultParryRollBallId = targetBall.id;
+          this.ultParryWillSucceed = Math.random() < cfg.blockUltChance;
+        }
+        const side: SwingSide = targetBall.position.x < aiX ? 'left' : 'right';
+        if (this.ultParryWillSucceed) {
+          // 精确时机窗口内回击反制必杀（不再使用已移除的 LT+RT 格挡）
+          if (bd <= PARRY_PERFECT_RADIUS + 0.12 && targetBall.position.y < 3.4) {
+            swing = { side, depth: 0.92, preciseParry: true };
+          }
+        } else if (bd <= PARRY_EARLY_LATE_RADIUS && bd > PARRY_PERFECT_RADIUS + 0.25 && targetBall.position.y < 3.4) {
+          // 偏早挥拍导致未精确接中，触发冰冻/灼烧/感电等负面效果
+          if (difficulty !== 'novice' && Math.random() < 0.35) {
+            swing = { side, depth: 0.65, preciseParry: false };
+          }
+        }
+      } else if (bd <= sweetRadius + 0.1 && targetBall.position.y < 3.4) {
+        if (ultReady && difficulty !== 'novice' && Math.random() < (difficulty === 'overclock' ? 0.55 : 0.25)) {
           swing = { side: 'dual', depth: 1.0 };
         } else {
           const side: SwingSide = targetBall.position.x < aiX ? 'left' : 'right';
@@ -120,10 +151,16 @@ export class AiController {
       }
     }
 
-    const aimX = cfg.aimAggressive
-      ? (Math.random() > 0.5 ? 1 : -1) * (2.6 + Math.random() * 2.2)
-      : (Math.random() - 0.5) * (HALF_W * 1.4 - SAFE_MARGIN);
-    const aimZ = 5.4 + Math.random() * 3.1;
+    const aimX = Math.max(
+      -AIM_MAX_X,
+      Math.min(
+        AIM_MAX_X,
+        cfg.aimAggressive
+          ? (Math.random() > 0.5 ? 1 : -1) * (2.6 + Math.random() * 2.2)
+          : (Math.random() - 0.5) * (AIM_MAX_X * 1.4),
+      ),
+    );
+    const aimZ = Math.max(AIM_MIN_Z, Math.min(AIM_MAX_Z, 4.2 + Math.random() * 4.5));
 
     return { moveX, moveZ, aimX, aimZ, swing };
   }
