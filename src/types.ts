@@ -314,6 +314,8 @@ export interface NsGyroSnapshot {
   horizDps: number; // 左右甩角速度 (deg/s)
   vertDps: number; // 上下甩角速度 (deg/s)
   totalDps: number;
+  instHorizDps?: number; // 瞬时左右角速度（24ms 快速回落，用于极速复位触发判定）
+  instVertDps?: number; // 瞬时上下角速度（24ms 快速回落，用于极速复位触发判定）
   pitchDps?: number; // 原始俯仰 Y（抬起/下砸）
   yawDps?: number; // 原始偏航 Z（左右横扫）
   rollDps?: number; // 原始滚转 X（侧倾翻腕）

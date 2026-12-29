@@ -5,15 +5,17 @@ import type { ControlMode, PlayerIndex, PlayerInputSnapshot, SwingSide, Vec2 } f
 const DEADZONE = 0.12;
 const TRAIL_LEN = 14;
 const SINGLE_TRIGGER_THRESHOLD = 0.18;
-const CANCEL_OTHER_THRESHOLD = 0.50;
-const DUAL_SIMULTANEOUS_THRESHOLD = 0.55;
-const CANCEL_WINDOW_MS = 60;
+const CANCEL_OTHER_THRESHOLD = 0.30;
+const DUAL_SIMULTANEOUS_THRESHOLD = 0.35;
+const CANCEL_WINDOW_MS = 95;
 const PEAK_SAMPLE_MS = 45;
-const MOTION_COOLDOWN_S = 0.35;
+const MOTION_COOLDOWN_S = 0.13;
+const MOTION_REARM_RATIO = 0.56;
+const MOTION_REARM_MAX_S = 0.22;
 const MOTION_FLICK_BASE_THRESHOLD = 2.6; // RS 每秒变化量基准
 const MOTION_CALIBRATE_SECONDS = 3.0;
 const NS_SWING_THRESHOLD_DPS = 155; // NS 原生陀螺仪甩拍触发阈值 (deg/s)
-const NS_PEAK_WINDOW_MS = 35; // 方向峰值采样窗口（区分左右甩 vs 上下甩）
+const NS_PEAK_WINDOW_MS = 20; // 方向峰值采样窗口（区分左右甩 vs 上下甩）
 
 interface PerPlayerInputState {
   prevA: boolean;
@@ -44,6 +46,8 @@ interface PerPlayerInputState {
   motionPeakVert: number;
   motionPeakRtHeld: boolean;
   motionCooldown: number;
+  motionNeedRearm: boolean;
+  motionRearmTimer: number;
   motionCalibrated: boolean;
   motionActiveSeconds: number;
   // 双轨扳机状态
@@ -93,6 +97,8 @@ function createInitialState(): PerPlayerInputState {
     motionPeakVert: 0,
     motionPeakRtHeld: false,
     motionCooldown: 0,
+    motionNeedRearm: false,
+    motionRearmTimer: 0,
     motionCalibrated: false,
     motionActiveSeconds: 0,
     kbLtRamp: 0,
@@ -402,6 +408,8 @@ export class InputManager {
     const scaledRsV = rsVelY * sensitivity;
     const scaledNsH = nsSnap.horizDps * sensitivity;
     const scaledNsV = nsSnap.vertDps * sensitivity;
+    const trigNsH = (nsSnap.instHorizDps ?? nsSnap.horizDps) * sensitivity;
+    const trigNsV = (nsSnap.instVertDps ?? nsSnap.vertDps) * sensitivity;
 
     const instHorizNorm = useNsGyro
       ? Math.min(1.5, scaledNsH / (NS_SWING_THRESHOLD_DPS * 1.45))
@@ -410,11 +418,12 @@ export class InputManager {
       ? Math.min(1.5, scaledNsV / (NS_SWING_THRESHOLD_DPS * 1.45))
       : Math.min(1.5, scaledRsV / (MOTION_FLICK_BASE_THRESHOLD * 1.4));
 
-    const decay = Math.max(0, 1 - dt * 6);
+    const decay = Math.exp(-dt / 0.085);
     st.motionHorizNorm = Math.max(instHorizNorm, st.motionHorizNorm * decay);
     st.motionVertNorm = Math.max(instVertNorm, st.motionVertNorm * decay);
     st.flickSpeed = Math.max(st.motionHorizNorm, st.motionVertNorm);
     st.motionCooldown = Math.max(0, st.motionCooldown - dt);
+    st.motionRearmTimer = Math.max(0, st.motionRearmTimer - dt);
 
     if (controlMode === 'motion' && useNsGyro) {
       st.motionCalibrated = true;
@@ -432,6 +441,8 @@ export class InputManager {
     } else if (controlMode !== 'motion') {
       st.motionActiveSeconds = 0;
       st.motionPending = false;
+      st.motionNeedRearm = false;
+      st.motionRearmTimer = 0;
     }
 
     // 边沿检测（合并左摇杆四向越阈边沿，方便菜单与暂停项切换）
@@ -535,24 +546,30 @@ export class InputManager {
           st.pendingSingleSide = 'left';
           st.pendingSingleAtMs = nowMs;
           st.pendingPeakDepth = lt;
-          st.peakSamplingActive = false;
-          // LT 切削 0ms 即时干脆出拍
           if (inSweet) {
-            swingTrigger = {
-              side: 'left',
-              depth: lt,
-              fromMotion: false,
-              fromPeakSample: false,
-              atMs: nowMs,
-            };
+            if (allowDualUlt) {
+              // 满能时预留 45ms 合拍/采样窗，避免左手 LT 早 1 帧抢拍打出普通切削吞掉必杀
+              st.peakSamplingActive = true;
+            } else {
+              st.peakSamplingActive = false;
+              swingTrigger = {
+                side: 'left',
+                depth: lt,
+                fromMotion: false,
+                fromPeakSample: false,
+                atMs: nowMs,
+              };
+            }
+          } else {
+            st.peakSamplingActive = false;
           }
         } else if (rtCrossedUp) {
           st.pendingSingleSide = 'right';
           st.pendingSingleAtMs = nowMs;
           st.pendingPeakDepth = rt;
           if (inSweet) {
-            if (rt >= 0.8) {
-              // 极快踩底 ≥80%，0ms 当帧直接触发满程暴扣
+            if (rt >= 0.8 && !(allowDualUlt && lt >= 0.15)) {
+              // 极快踩底 ≥80%，且非满能同按蓄势时，0ms 当帧直接触发满程暴扣
               st.peakSamplingActive = false;
               swingTrigger = {
                 side: 'right',
@@ -562,7 +579,7 @@ export class InputManager {
                 atMs: nowMs,
               };
             } else {
-              // 等待 45ms 峰值采样窗口（或提前冲破 80% / 松手）再结算 RT 力度
+              // 等待 45ms 峰值采样/合拍窗口（或提前冲破 80% / 松手）再结算 RT 力度
               st.peakSamplingActive = true;
             }
           } else {
@@ -571,11 +588,12 @@ export class InputManager {
         }
       }
 
-      // 甜区内 RT 急按 45ms 峰值采样：冲破 80% / 提前松手 / 满 45ms 时结算触发，保留首次按压时间戳
+      // 甜区内 RT 急按或满能 LT 预留 45ms 合拍/峰值采样：保留首次按压时间戳
       if (!dualUltTriggered && !cancelToDual && st.peakSamplingActive && st.pendingSingleSide !== null) {
         const cur = st.pendingSingleSide === 'left' ? lt : rt;
         if (cur > st.pendingPeakDepth) st.pendingPeakDepth = cur;
-        if (cur >= 0.8 || cur < 0.1 || nowMs - st.pendingSingleAtMs >= PEAK_SAMPLE_MS) {
+        const earlySmash = st.pendingSingleSide === 'right' && cur >= 0.8 && !(allowDualUlt && lt >= 0.15);
+        if (earlySmash || cur < 0.1 || nowMs - st.pendingSingleAtMs >= PEAK_SAMPLE_MS) {
           st.peakSamplingActive = false;
           swingTrigger = {
             side: st.pendingSingleSide,
@@ -638,10 +656,13 @@ export class InputManager {
         st.chargeDepth = 0;
       }
 
-      const curH = useNsGyro ? scaledNsH : scaledRsH;
-      const curV = useNsGyro ? scaledNsV : scaledRsV;
+      const curH = useNsGyro ? trigNsH : scaledRsH;
+      const curV = useNsGyro ? trigNsV : scaledRsV;
       const thresh = useNsGyro ? NS_SWING_THRESHOLD_DPS : MOTION_FLICK_BASE_THRESHOLD;
       const rawOver = Math.max(curH, curV) >= thresh;
+      if (st.motionNeedRearm && (Math.max(curH, curV) < thresh * MOTION_REARM_RATIO || st.motionRearmTimer <= 0)) {
+        st.motionNeedRearm = false;
+      }
       const kbFlick =
         st.activeSource === 'keyboard' &&
         (this.keyEdges.has('KeyQ') || this.keyEdges.has('KeyE') || this.keyEdges.has('Space'));
@@ -664,15 +685,6 @@ export class InputManager {
             swingTrigger = { side: 'right', depth: 0.9, fromMotion: true, fromPeakSample: false, atMs: nowMs };
           }
           st.motionCooldown = MOTION_COOLDOWN_S;
-        } else if (rawOver && !st.motionPending) {
-          // 首帧开启 35ms 方向峰值采样窗口，同时立刻上报 0ms 精确边沿（保障 180ms 必杀弹反无延迟）
-          st.motionPending = true;
-          st.motionPendingAtMs = nowMs;
-          st.motionPeakHoriz = curH;
-          st.motionPeakVert = curV;
-          st.motionPeakRtHeld = rtHeldForUlt;
-          freshSwingEdge = curV >= curH * 0.88 ? 'right' : 'left';
-          freshSwingAtMs = nowMs;
         } else if (st.motionPending) {
           if (curH > st.motionPeakHoriz) st.motionPeakHoriz = curH;
           if (curV > st.motionPeakVert) st.motionPeakVert = curV;
@@ -682,6 +694,8 @@ export class InputManager {
           if (done) {
             st.motionPending = false;
             st.motionCooldown = MOTION_COOLDOWN_S;
+            st.motionNeedRearm = true;
+            st.motionRearmTimer = MOTION_REARM_MAX_S;
             if (allowDualUlt && st.motionPeakRtHeld) {
               dualUltTriggered = true;
               st.motionLastGesture = 'ult';
@@ -696,6 +710,15 @@ export class InputManager {
               swingTrigger = { side: 'left', depth: 0.54, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
             }
           }
+        } else if (rawOver && !st.motionNeedRearm) {
+          // 首帧开启 20ms 方向峰值采样窗口，同时立刻上报 0ms 精确边沿（保障 180ms 必杀弹反无延迟）
+          st.motionPending = true;
+          st.motionPendingAtMs = nowMs;
+          st.motionPeakHoriz = curH;
+          st.motionPeakVert = curV;
+          st.motionPeakRtHeld = rtHeldForUlt;
+          freshSwingEdge = curV >= curH * 0.88 ? 'right' : 'left';
+          freshSwingAtMs = nowMs;
         }
       } else {
         st.motionPending = false;

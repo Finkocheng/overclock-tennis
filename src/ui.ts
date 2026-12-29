@@ -327,8 +327,8 @@ export class UIManager {
                     <div class="calib-axis"><em>左右甩·切削</em><div class="calib-bar"><div id="calib-h-${idx}" class="calib-fill cyan" style="width:${pctH}%"></div></div></div>
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
-                  <div class="calib-rule">左右甩 = 青蓝高弧 · 上下甩 = 扣杀 · 按住 RT/ZR 甩 = 满能必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.2]</div>` : ''}
+                  <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.3]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -427,7 +427,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.2]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.3]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -623,7 +623,7 @@ export class UIManager {
             <div class="top-en-slot p1" id="top-en-wrap-0">
               <div class="top-en-head"><span>P1 能量</span><b id="top-en-txt-0">0%</b></div>
               <div class="top-en-track"><div id="top-en-bar-0" class="top-en-fill p1" style="width:0%"></div></div>
-              <div id="top-ult-0" class="top-ult-pill" style="display:none">⚡ 必杀就绪！LT+RT</div>
+              <div id="top-ult-0" class="top-ult-pill" style="display:none">${state.players[0].controlMode === 'motion' ? '⚡ 必杀就绪！按住RT/ZR甩拍' : '⚡ 必杀就绪！LT+RT'}</div>
             </div>
             <div class="score-pill">
               <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
@@ -636,7 +636,7 @@ export class UIManager {
             <div class="top-en-slot p2" id="top-en-wrap-1">
               <div class="top-en-head"><span>${isSplit ? 'P2 能量' : 'AI 能量'}</span><b id="top-en-txt-1">0%</b></div>
               <div class="top-en-track"><div id="top-en-bar-1" class="top-en-fill p2" style="width:0%"></div></div>
-              <div id="top-ult-1" class="top-ult-pill" style="display:none">⚡ 必杀就绪！</div>
+              <div id="top-ult-1" class="top-ult-pill" style="display:none">${state.players[1].controlMode === 'motion' ? '⚡ 必杀就绪！按住RT/ZR甩拍' : '⚡ 必杀就绪！'}</div>
             </div>
           </div>
           <div class="top-right-tools">
@@ -712,6 +712,7 @@ export class UIManager {
       const showAlert = defIdx !== null && !(state.playMode === '1p' && defIdx === 1);
       if (showAlert && defIdx !== null) {
         const defPlayer = state.players[defIdx];
+        const isDefMotion = defPlayer.controlMode === 'motion';
         const inPerfect = !!defPlayer.parryWindowActive;
         const progPct = Math.round(Math.max(0, Math.min(1, state.parryAlertProgress ?? defPlayer.parryProgress ?? 0)) * 100);
         alertEl.style.display = 'flex';
@@ -719,8 +720,12 @@ export class UIManager {
         const txtEl = document.getElementById('ult-alert-text');
         if (txtEl) {
           txtEl.textContent = inPerfect
-            ? '⚡ 极窄窗口命中！立刻按 LT / RT 反制！'
-            : '必杀来袭！盯紧金圈贴合瞬间单按 LT / RT 反制';
+            ? isDefMotion
+              ? '⚡ 极窄窗口命中！立刻甩拍反制！'
+              : '⚡ 极窄窗口命中！立刻按 LT / RT 反制！'
+            : isDefMotion
+              ? '必杀来袭！盯紧金圈贴合瞬间甩拍反制'
+              : '必杀来袭！盯紧金圈贴合瞬间单按 LT / RT 反制';
         }
         const fillEl = document.getElementById('parry-meter-fill');
         if (fillEl) fillEl.style.width = `${progPct}%`;
@@ -804,6 +809,11 @@ export class UIManager {
     const tipEl = document.getElementById('first-tip');
     if (tipEl) {
       if (state.showFirstMatchTip && state.firstMatchTipOpacity > 0.01) {
+        const tipText =
+          state.players[0].controlMode === 'motion'
+            ? '体感自动吸附跑位 · 左右甩青蓝切削 · 上下甩橙红暴扣 · 精准时机甩拍反制必杀 · 满能按住 RT/ZR 甩放必杀'
+            : 'RS/鼠标 2D 落点光标 · LT/Q 青蓝切削 · RT/E 橙红暴扣(≥80%) · 精确时机单按反制必杀 · 满能 LT+RT 必杀特写';
+        if (tipEl.textContent !== tipText) tipEl.textContent = tipText;
         tipEl.style.display = 'block';
         tipEl.style.opacity = state.firstMatchTipOpacity.toFixed(2);
       } else {
@@ -849,7 +859,16 @@ export class UIManager {
       if (barEl) barEl.style.width = `${pct}%`;
       if (txtEl) txtEl.textContent = full ? '100% 满' : `${pct}%`;
       if (wrapEl) wrapEl.classList.toggle('is-full', full);
-      if (ultEl) ultEl.style.display = full ? 'block' : 'none';
+      if (ultEl) {
+        const ultTxt =
+          idx === 0 || isSplit
+            ? p.controlMode === 'motion'
+              ? '⚡ 必杀就绪！按住RT/ZR甩拍'
+              : '⚡ 必杀就绪！LT+RT'
+            : '⚡ 必杀就绪！';
+        if (ultEl.textContent !== ultTxt) ultEl.textContent = ultTxt;
+        ultEl.style.display = full ? 'block' : 'none';
+      }
     }
 
     const popsWrap = document.getElementById('energy-pops');

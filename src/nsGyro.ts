@@ -76,6 +76,8 @@ interface SlotState {
   horizDps: number;
   vertDps: number;
   totalDps: number;
+  instHorizDps: number;
+  instVertDps: number;
   zlHeld: boolean;
   zrHeld: boolean;
   lastUpdateMs: number;
@@ -115,6 +117,8 @@ function createEmptySlot(): SlotState {
     horizDps: 0,
     vertDps: 0,
     totalDps: 0,
+    instHorizDps: 0,
+    instVertDps: 0,
     zlHeld: false,
     zrHeld: false,
     lastUpdateMs: 0,
@@ -325,8 +329,8 @@ export class NsGyroManager {
     }
 
     // 标准 0x30 全量输入报告（WebHID event.data 不含 byte 0 的 Report ID）
-    // byte 2: 右侧按键 (0x40=ZR, 0x80=R)
-    // byte 4: 左侧按键 (0x40=ZL, 0x80=L)
+    // byte 2: 右侧按键 (0x80=ZR/RT, 0x40=R/RB)
+    // byte 4: 左侧按键 (0x80=ZL/LT, 0x40=L/LB)
     // byte 12..47: 连续 3 帧 12 字节 IMU 数据 (accel XYZ + gyro XYZ, int16 LE)
     if (ev.reportId !== 0x30) return;
     const d = ev.data;
@@ -334,8 +338,8 @@ export class NsGyroManager {
 
     const rightBtns = d.getUint8(2);
     const leftBtns = d.getUint8(4);
-    slot.zrHeld = (rightBtns & 0x40) !== 0;
-    slot.zlHeld = (leftBtns & 0x40) !== 0;
+    slot.zrHeld = (rightBtns & 0x80) !== 0;
+    slot.zlHeld = (leftBtns & 0x80) !== 0;
 
     let maxHoriz = 0;
     let maxVert = 0;
@@ -349,7 +353,8 @@ export class NsGyroManager {
     let lastGz = 0;
 
     const gravAlpha = 1 - Math.exp(-subDt / 0.35);
-    const visualDecay = Math.exp(-dtSec / 0.14);
+    const visualDecay = Math.exp(-dtSec / 0.09);
+    const instDecay = Math.exp(-dtSec / 0.024);
     const diagDecay = Math.exp(-dtSec / 0.18);
 
     for (let s = 0; s < 3; s++) {
@@ -432,6 +437,8 @@ export class NsGyroManager {
     slot.horizDps = Math.max(maxHoriz, slot.horizDps * visualDecay);
     slot.vertDps = Math.max(maxVert, slot.vertDps * visualDecay);
     slot.totalDps = Math.max(maxTotal, slot.totalDps * visualDecay);
+    slot.instHorizDps = Math.max(maxHoriz, slot.instHorizDps * instDecay);
+    slot.instVertDps = Math.max(maxVert, slot.instVertDps * instDecay);
   }
 
   public getSnapshot(playerIdx: PlayerIndex): NsGyroSnapshot {
@@ -443,6 +450,8 @@ export class NsGyroManager {
       slot.horizDps *= 0.7;
       slot.vertDps *= 0.7;
       slot.totalDps *= 0.7;
+      slot.instHorizDps *= 0.5;
+      slot.instVertDps *= 0.5;
       slot.pitchDps *= 0.7;
       slot.yawDps *= 0.7;
       slot.rollDps *= 0.7;
@@ -460,6 +469,8 @@ export class NsGyroManager {
       horizDps: slot.horizDps,
       vertDps: slot.vertDps,
       totalDps: slot.totalDps,
+      instHorizDps: slot.instHorizDps,
+      instVertDps: slot.instVertDps,
       pitchDps: slot.pitchDps,
       yawDps: slot.yawDps,
       rollDps: slot.rollDps,
