@@ -45,6 +45,7 @@ export interface EnergyPopItem {
 }
 
 export type PlayMode = '1p' | '2p';
+export type ReadyFocusRow = 'ruleset' | 'score' | 'ai' | 'theme' | 'char' | 'control' | 'calib' | 'ready';
 export type Ruleset = 'classic' | 'chaos' | 'endless';
 export type CourtThemeId = 'neon' | 'ice' | 'volcano';
 export const COURT_THEME_META: Record<CourtThemeId, { name: string; shortName: string; accent: string }> = {
@@ -580,7 +581,9 @@ export interface PlayerInputSnapshot {
   lastSampleAt: number; // performance.now()
   buttonAPressed: boolean;
   buttonBPressed: boolean;
+  buttonXPressed?: boolean;
   buttonYPressed?: boolean;
+  buttonBackPressed?: boolean;
   buttonLBPressed: boolean;
   buttonRBPressed: boolean;
   buttonStartPressed: boolean;
@@ -717,6 +720,8 @@ export interface GameHUDState {
   endlessWave?: number;
   endlessRallies?: number;
   matchStats?: MatchStatsSummary | null;
+  readyFocusRow?: [ReadyFocusRow, ReadyFocusRow];
+  matchOverCursor?: 0 | 1 | 2;
   players: [PlayerRuntimeHUD, PlayerRuntimeHUD];
   connectedGamepads: number;
   modelsLoaded: Record<CharacterId, boolean>;

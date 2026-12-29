@@ -1874,6 +1874,47 @@ input {
   background: linear-gradient(90deg, #16a34a 0%, #0d9488 100%);
 }
 
+.btn-poster.focused {
+  outline: 3px solid #00d4ff;
+  outline-offset: 3px;
+  transform: translateY(-2px);
+}
+
+.switch-group.pad-focus,
+.rc-char-row.pad-focus,
+.rc-mode-row.pad-focus,
+.calib-box.pad-focus,
+.btn-ready.pad-focus {
+  outline: 2.5px solid #00d4ff;
+  outline-offset: 2px;
+  box-shadow: 0 0 16px rgba(0, 212, 255, 0.45);
+  border-radius: 12px;
+}
+
+.ready-pad-bar {
+  position: relative;
+  z-index: 2;
+  align-self: center;
+  margin-top: 2px;
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e0f2fe;
+  background: rgba(7, 16, 28, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.end-pad-hint {
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #64748b;
+  margin-top: -2px;
+}
+
 /* 首次新手引导欢迎页 */
 .onboarding-overlay {
   background: rgba(5, 11, 22, 0.72);

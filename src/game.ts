@@ -8,6 +8,7 @@ import { RumbleManager } from './rumble';
 import { SceneManager } from './scene';
 import {
   AI_CONFIGS,
+  AI_ORDER,
   AIM_CURSOR_SPEED_X,
   AIM_CURSOR_SPEED_Z,
   AIM_DEFAULT_Z,
@@ -29,6 +30,7 @@ import {
   ChipRarity,
   ControlMode,
   COURT_EVENTS,
+  COURT_THEME_ORDER,
   CourtEventType,
   CourtThemeId,
   DebuffType,
@@ -44,6 +46,7 @@ import {
   PlayMode,
   PlayerIndex,
   PlayerInputSnapshot,
+  ReadyFocusRow,
   Ruleset,
   ScreenMode,
   SwingSide,
@@ -206,6 +209,9 @@ function emptyInput(): PlayerInputSnapshot {
     lastSampleAt: 0,
     buttonAPressed: false,
     buttonBPressed: false,
+    buttonXPressed: false,
+    buttonYPressed: false,
+    buttonBackPressed: false,
     buttonLBPressed: false,
     buttonRBPressed: false,
     buttonStartPressed: false,
@@ -272,6 +278,9 @@ export class GameController {
   private pendingDelayedBalls: PendingDelayedBall[] = [];
   private paused = false;
   private pauseCursor = 0;
+  private readyFocusRow: [ReadyFocusRow, ReadyFocusRow] = ['char', 'char'];
+  private matchOverCursor: 0 | 1 | 2 = 1;
+  private posterExporter: (() => void) | null = null;
 
   private players: [FighterState, FighterState];
   private balls: TennisBall[] = [];
@@ -731,6 +740,35 @@ export class GameController {
     this.sceneMgr.setAimMarker(1, false);
   }
 
+  public setPosterExporter(fn: () => void): void {
+    this.posterExporter = fn;
+  }
+
+  public triggerPosterExport(): void {
+    this.posterExporter?.();
+  }
+
+  private getReadyRows(idx: PlayerIndex): ReadyFocusRow[] {
+    const rows: ReadyFocusRow[] = [];
+    if (idx === 0) {
+      rows.push('ruleset');
+      if (this.ruleset !== 'endless') rows.push('score');
+      if (this.playMode === '1p' && this.ruleset !== 'endless') rows.push('ai');
+      rows.push('theme');
+    }
+    rows.push('char', 'control');
+    if (this.players[idx].controlMode === 'motion') rows.push('calib');
+    rows.push('ready');
+    return rows;
+  }
+
+  private ensureValidReadyFocus(idx: PlayerIndex): void {
+    const rows = this.getReadyRows(idx);
+    if (!rows.includes(this.readyFocusRow[idx])) {
+      this.readyFocusRow[idx] = 'char';
+    }
+  }
+
   public enterReady(playMode: PlayMode): void {
     this.audio.unlock();
     this.audio.playUiSelect();
@@ -746,6 +784,7 @@ export class GameController {
     this.sceneMgr.setCourtEventVisual('none', 0);
     this.sceneMgr.setFeverLevel(0);
     this.feverLevel = 0;
+    this.readyFocusRow = ['char', 'char'];
     this.screen = 'ready';
     this.paused = false;
     this.pauseCursor = 0;
@@ -786,6 +825,7 @@ export class GameController {
     } else {
       this.targetScore = ruleset === 'classic' ? 5 : 15;
     }
+    this.ensureValidReadyFocus(0);
     this.emitHud();
   }
 
@@ -827,6 +867,7 @@ export class GameController {
     if (mode === 'motion') {
       this.inputMgr.resetMotionCalibration(idx);
     }
+    this.ensureValidReadyFocus(idx);
     this.emitHud();
   }
 
@@ -1571,8 +1612,20 @@ export class GameController {
     const p1 = inputs[0];
     const p2 = inputs[1];
 
+    // 全局 Back / Select 快捷键：实战教学跳过教学，其余页面快速静音切换
+    if (p1.buttonBackPressed || p2.buttonBackPressed) {
+      if (this.screen === 'playing' && this.tutorialActive && this.tutorialPhase !== 'free_practice') {
+        this.skipTutorial(false);
+        return;
+      }
+      this.audio.unlock();
+      this.toggleMute();
+      this.showBanner(this.audio.isMuted() ? '🔇 已静音' : '🔊 音效已开启', '#38bdf8', 0.9);
+      return;
+    }
+
     if (this.screen === 'onboarding') {
-      if (p1.dpadLeft || p1.dpadRight || p2.dpadLeft || p2.dpadRight) {
+      if (p1.dpadLeft || p1.dpadRight || p1.dpadUp || p1.dpadDown || p2.dpadLeft || p2.dpadRight || p2.dpadUp || p2.dpadDown) {
         this.onboardingCursor = this.onboardingCursor === 0 ? 1 : 0;
         this.audio.unlock();
         this.audio.playUiSelect();
@@ -1587,12 +1640,12 @@ export class GameController {
     }
 
     if (this.screen === 'home') {
-      if (p1.dpadLeft || p2.dpadLeft) {
+      if (p1.dpadLeft || p1.dpadUp || p2.dpadLeft || p2.dpadUp) {
         this.homeCursor = ((this.homeCursor + 3) % 4) as 0 | 1 | 2 | 3;
         this.audio.unlock();
         this.audio.playUiSelect();
         this.emitHud();
-      } else if (p1.dpadRight || p2.dpadRight) {
+      } else if (p1.dpadRight || p1.dpadDown || p2.dpadRight || p2.dpadDown) {
         this.homeCursor = ((this.homeCursor + 1) % 4) as 0 | 1 | 2 | 3;
         this.audio.unlock();
         this.audio.playUiSelect();
@@ -1607,23 +1660,87 @@ export class GameController {
     }
 
     if (this.screen === 'ready') {
+      const cycleRuleset = (dir: number) => {
+        const list: Ruleset[] = this.playMode === '1p' ? ['classic', 'chaos', 'endless'] : ['classic', 'chaos'];
+        const cur = Math.max(0, list.indexOf(this.ruleset));
+        this.setRuleset(list[(cur + dir + list.length) % list.length]);
+      };
+      const cycleTheme = (dir: number) => {
+        const cur = Math.max(0, COURT_THEME_ORDER.indexOf(this.courtTheme));
+        this.setCourtTheme(COURT_THEME_ORDER[(cur + dir + COURT_THEME_ORDER.length) % COURT_THEME_ORDER.length]);
+      };
       const checkPlayer = (idx: PlayerIndex, inp: PlayerInputSnapshot) => {
         const p = this.players[idx];
-        if (inp.dpadLeft) {
-          const cur = CHARACTER_ORDER.indexOf(p.charId);
-          this.selectCharacter(idx, CHARACTER_ORDER[(cur + CHARACTER_ORDER.length - 1) % CHARACTER_ORDER.length]);
-        } else if (inp.dpadRight) {
-          const cur = CHARACTER_ORDER.indexOf(p.charId);
-          this.selectCharacter(idx, CHARACTER_ORDER[(cur + 1) % CHARACTER_ORDER.length]);
+        this.ensureValidReadyFocus(idx);
+        const rows = this.getReadyRows(idx);
+        const rowIdx = rows.indexOf(this.readyFocusRow[idx]);
+        const curRow = rows[Math.max(0, rowIdx)];
+
+        if (inp.dpadUp) {
+          this.readyFocusRow[idx] = rows[(rowIdx - 1 + rows.length) % rows.length];
+          this.audio.unlock();
+          this.audio.playUiSelect();
+          this.emitHud();
+        } else if (inp.dpadDown) {
+          this.readyFocusRow[idx] = rows[(rowIdx + 1) % rows.length];
+          this.audio.unlock();
+          this.audio.playUiSelect();
+          this.emitHud();
+        } else if (inp.dpadLeft || inp.dpadRight) {
+          const dir = inp.dpadRight ? 1 : -1;
+          if (curRow === 'ruleset' && idx === 0) {
+            cycleRuleset(dir);
+          } else if (curRow === 'score' && idx === 0) {
+            const opts = this.ruleset === 'classic' ? [5, 7] : [15, 30];
+            const ci = Math.max(0, opts.indexOf(this.targetScore));
+            this.setTargetScore(opts[(ci + dir + opts.length) % opts.length]);
+          } else if (curRow === 'ai' && idx === 0) {
+            const ci = Math.max(0, AI_ORDER.indexOf(this.aiDifficulty));
+            this.setAiDifficulty(AI_ORDER[(ci + dir + AI_ORDER.length) % AI_ORDER.length]);
+          } else if (curRow === 'theme' && idx === 0) {
+            cycleTheme(dir);
+          } else if (curRow === 'char') {
+            const cur = CHARACTER_ORDER.indexOf(p.charId);
+            this.selectCharacter(idx, CHARACTER_ORDER[(cur + dir + CHARACTER_ORDER.length) % CHARACTER_ORDER.length]);
+          } else if (curRow === 'control') {
+            this.setControlMode(idx, p.controlMode === 'stick' ? 'motion' : 'stick');
+          } else if (curRow === 'calib') {
+            const nextSens = Math.round((p.motionSensitivity + dir * 0.1) * 10) / 10;
+            this.setMotionSensitivity(idx, nextSens);
+          }
         }
+
+        // 任意焦点行均支持快捷切模式 / 换球场 / 切体感
         if (inp.buttonLBPressed || inp.buttonRBPressed) {
           this.setControlMode(idx, p.controlMode === 'stick' ? 'motion' : 'stick');
         }
-        if (inp.buttonAPressed) {
-          this.togglePlayerReady(idx);
+        if (idx === 0 && inp.buttonXPressed) {
+          cycleRuleset(1);
         }
-        if (inp.buttonBPressed && idx === 0) {
-          this.goHome();
+        if (idx === 0 && inp.buttonYPressed) {
+          cycleTheme(1);
+        }
+
+        if (inp.buttonStartPressed) {
+          this.togglePlayerReady(idx);
+        } else if (inp.buttonAPressed) {
+          if (curRow === 'calib') {
+            if (p.lastInput.nsGyro?.connected) {
+              this.recalibrateNsGyro(idx);
+              this.showBanner('NS 陀螺仪已归零', '#00d4ff', 1.0);
+            } else {
+              this.skipMotionCalibration(idx);
+            }
+          } else {
+            this.togglePlayerReady(idx);
+          }
+        }
+        if (inp.buttonBPressed) {
+          if (p.ready) {
+            this.togglePlayerReady(idx);
+          } else if (idx === 0) {
+            this.goHome();
+          }
         }
       };
       checkPlayer(0, p1);
@@ -1637,6 +1754,25 @@ export class GameController {
           const curIdx = CHARACTER_ORDER.indexOf(this.players[0].charId);
           const dir = p1.buttonRBPressed ? 1 : -1;
           this.switchPracticeCharacter(CHARACTER_ORDER[(curIdx + dir + CHARACTER_ORDER.length) % CHARACTER_ORDER.length]);
+        } else if (p1.buttonXPressed) {
+          this.skipTutorial(true);
+          return;
+        } else if (p1.buttonYPressed) {
+          this.startTutorial();
+          return;
+        }
+      } else if (!this.tutorialActive && !this.paused) {
+        // 体感模式下局内按 LB / RB 实时微调灵敏度
+        const activeIdxs: PlayerIndex[] = this.playMode === '2p' ? [0, 1] : [0];
+        for (const idx of activeIdxs) {
+          const p = this.players[idx];
+          const inp = inputs[idx];
+          if (p.controlMode === 'motion' && (inp.buttonLBPressed || inp.buttonRBPressed)) {
+            const dir = inp.buttonRBPressed ? 0.1 : -0.1;
+            const next = Math.round(Math.max(0.5, Math.min(2.0, p.motionSensitivity + dir)) * 10) / 10;
+            this.setMotionSensitivity(idx, next);
+            this.showBanner(`P${idx + 1} 体感灵敏度 ${next.toFixed(1)}×`, '#38bdf8', 0.8);
+          }
         }
       }
       if (!this.paused) {
@@ -1649,11 +1785,11 @@ export class GameController {
           return;
         }
         if (p1.dpadUp || p2.dpadUp) {
-          this.pauseCursor = (this.pauseCursor + 4) % 5;
+          this.pauseCursor = (this.pauseCursor + 5) % 6;
           this.audio.playUiSelect();
           this.emitHud();
         } else if (p1.dpadDown || p2.dpadDown) {
-          this.pauseCursor = (this.pauseCursor + 1) % 5;
+          this.pauseCursor = (this.pauseCursor + 1) % 6;
           this.audio.playUiSelect();
           this.emitHud();
         } else if (p1.buttonAPressed || p2.buttonAPressed) {
@@ -1662,8 +1798,10 @@ export class GameController {
             if (this.tutorialActive) this.startTutorial();
             else this.startMatch();
           } else if (this.pauseCursor === 2) {
-            this.startTutorial();
+            this.toggleMute();
           } else if (this.pauseCursor === 3) {
+            this.startTutorial();
+          } else if (this.pauseCursor === 4) {
             if (this.tutorialActive) this.skipTutorial(true);
             else this.enterReady(this.playMode);
           } else {
@@ -1676,8 +1814,26 @@ export class GameController {
     }
 
     if (this.screen === 'match_over') {
-      if (p1.buttonAPressed || p2.buttonAPressed) {
-        this.startMatch();
+      if (p1.dpadLeft || p1.dpadUp || p2.dpadLeft || p2.dpadUp) {
+        this.matchOverCursor = ((this.matchOverCursor + 2) % 3) as 0 | 1 | 2;
+        this.audio.playUiSelect();
+        this.emitHud();
+      } else if (p1.dpadRight || p1.dpadDown || p2.dpadRight || p2.dpadDown) {
+        this.matchOverCursor = ((this.matchOverCursor + 1) % 3) as 0 | 1 | 2;
+        this.audio.playUiSelect();
+        this.emitHud();
+      } else if (p1.buttonXPressed || p1.buttonYPressed || p2.buttonXPressed || p2.buttonYPressed) {
+        this.audio.playCalibrateOk();
+        this.triggerPosterExport();
+      } else if (p1.buttonAPressed || p2.buttonAPressed) {
+        if (this.matchOverCursor === 0) {
+          this.audio.playCalibrateOk();
+          this.triggerPosterExport();
+        } else if (this.matchOverCursor === 1) {
+          this.startMatch();
+        } else {
+          this.enterReady(this.playMode);
+        }
       } else if (p1.buttonBPressed || p2.buttonBPressed) {
         this.enterReady(this.playMode);
       }
@@ -4135,6 +4291,7 @@ export class GameController {
 
   private finishMatch(winner: PlayerIndex): void {
     this.winnerIndex = winner;
+    this.matchOverCursor = 1;
     this.screen = 'match_over';
     this.paused = false;
     this.clearUltCinematic();
@@ -4265,13 +4422,17 @@ export class GameController {
     this.chipSelectTimer -= dt;
     const handle = (idx: PlayerIndex, inp: PlayerInputSnapshot) => {
       if (this.chipPicked[idx] !== null) return;
+      const len = Math.max(1, this.chipChoices[idx].length);
+      if (this.chipCursor[idx] >= len) this.chipCursor[idx] = 0;
       if (inp.dpadLeft) {
-        this.chipCursor[idx] = (this.chipCursor[idx] + 2) % 3;
+        this.chipCursor[idx] = (this.chipCursor[idx] + len - 1) % len;
         this.audio.playUiSelect();
+        this.emitHud();
       } else if (inp.dpadRight) {
-        this.chipCursor[idx] = (this.chipCursor[idx] + 1) % 3;
+        this.chipCursor[idx] = (this.chipCursor[idx] + 1) % len;
         this.audio.playUiSelect();
-      } else if (inp.buttonYPressed) {
+        this.emitHud();
+      } else if (inp.buttonYPressed || inp.buttonXPressed) {
         this.rerollChips(idx);
       } else if (inp.buttonAPressed) {
         const chosen = this.chipChoices[idx][this.chipCursor[idx]];
@@ -4540,6 +4701,8 @@ export class GameController {
       endlessWave: this.endlessWave,
       endlessRallies: this.endlessRallies,
       matchStats: this.matchStats,
+      readyFocusRow: [this.readyFocusRow[0], this.readyFocusRow[1]],
+      matchOverCursor: this.matchOverCursor,
       players: [makePlayerHud(0), makePlayerHud(1)],
       connectedGamepads: this.inputMgr.getConnectedGamepadCount(),
       modelsLoaded: { ...this.modelRepo.loadedMap },
@@ -4553,6 +4716,12 @@ export class GameController {
         playMode: this.playMode,
         ruleset: this.ruleset,
         paused: this.paused,
+        pauseCursor: this.pauseCursor,
+        muted: this.audio.isMuted(),
+        readyFocusRow: [this.readyFocusRow[0], this.readyFocusRow[1]],
+        matchOverCursor: this.matchOverCursor,
+        homeCursor: this.homeCursor,
+        chipCursor: [this.chipCursor[0], this.chipCursor[1]],
         fps: this.fpsValue,
         rally: this.rallyCount,
         p1Score: this.players[0].score,
@@ -4669,6 +4838,34 @@ export class GameController {
         };
       },
       scorePointForTest: (winner: PlayerIndex) => this.scorePoint(winner, '测试得分', '#facc15'),
+      injectGamepadPress: (
+        idx: PlayerIndex,
+        btn: 'up' | 'down' | 'left' | 'right' | 'a' | 'b' | 'x' | 'y' | 'lb' | 'rb' | 'start' | 'back',
+      ) => {
+        const mk = (active: boolean): PlayerInputSnapshot => {
+          const inp = emptyInput();
+          if (!active) return inp;
+          if (btn === 'up') inp.dpadUp = true;
+          else if (btn === 'down') inp.dpadDown = true;
+          else if (btn === 'left') inp.dpadLeft = true;
+          else if (btn === 'right') inp.dpadRight = true;
+          else if (btn === 'a') inp.buttonAPressed = true;
+          else if (btn === 'b') inp.buttonBPressed = true;
+          else if (btn === 'x') inp.buttonXPressed = true;
+          else if (btn === 'y') inp.buttonYPressed = true;
+          else if (btn === 'lb') inp.buttonLBPressed = true;
+          else if (btn === 'rb') inp.buttonRBPressed = true;
+          else if (btn === 'start') inp.buttonStartPressed = true;
+          else if (btn === 'back') inp.buttonBackPressed = true;
+          return inp;
+        };
+        const pair: [PlayerInputSnapshot, PlayerInputSnapshot] = [mk(idx === 0), mk(idx === 1)];
+        if (this.screen === 'chip_select') {
+          this.updateChipSelect(0.016, pair);
+        } else {
+          this.handleUiInput(pair);
+        }
+      },
       chipMeta: CHIPS,
     };
   }

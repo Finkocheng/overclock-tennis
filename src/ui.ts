@@ -65,6 +65,7 @@ export class UIManager {
   constructor(root: HTMLElement, game: GameController) {
     this.root = root;
     this.game = game;
+    this.game.setPosterExporter(() => this.handleExportPoster());
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('input', this.onInput);
     this.boundClick = true;
@@ -92,12 +93,7 @@ export class UIManager {
     else if (action === 'ruleset-endless') this.game.setRuleset('endless');
     else if (action === 'court-theme') this.game.setCourtTheme(target.dataset.theme as CourtThemeId);
     else if (action === 'export-poster') {
-      if (this.lastState) {
-        const dataUrl = downloadMatchPoster(this.lastState);
-        (window as unknown as Record<string, unknown>).__LAST_POSTER_URL__ = dataUrl;
-        target.textContent = '已保存战绩图 ✓';
-        target.classList.add('saved');
-      }
+      this.handleExportPoster();
     }
     else if (action === 'score-target') this.game.setTargetScore(Number(target.dataset.score ?? '5'));
     else if (action === 'ai-diff') this.game.setAiDifficulty(target.dataset.diff as 'novice' | 'pro' | 'overclock');
@@ -134,6 +130,17 @@ export class UIManager {
     this.game.setMotionSensitivity(idx, Number(el.value));
   };
 
+  private handleExportPoster(): void {
+    if (!this.lastState) return;
+    const dataUrl = downloadMatchPoster(this.lastState);
+    (window as unknown as Record<string, unknown>).__LAST_POSTER_URL__ = dataUrl;
+    const btn = this.root.querySelector('[data-action="export-poster"]') as HTMLButtonElement | null;
+    if (btn) {
+      btn.textContent = '已保存战绩图 ✓';
+      btn.classList.add('saved');
+    }
+  }
+
   private computeStructKey(state: GameHUDState): string {
     const p0 = state.players[0];
     const p1 = state.players[1];
@@ -147,7 +154,8 @@ export class UIManager {
     if (state.screen === 'ready') {
       const ns0 = p0.input.nsGyro;
       const ns1 = p1.input.nsGyro;
-      return `ready|${state.playMode}|${state.ruleset}|${state.courtTheme ?? 'neon'}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${ns0?.connected ? 1 : 0}${ns0?.calibrated ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${ns1?.connected ? 1 : 0}${ns1?.calibrated ? 1 : 0}|${modelsKey}`;
+      const fKey = (state.readyFocusRow ?? ['char', 'char']).join(',');
+      return `ready|${state.playMode}|${state.ruleset}|${state.courtTheme ?? 'neon'}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${fKey}|${p0.motionSensitivity.toFixed(1)}|${p1.motionSensitivity.toFixed(1)}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${ns0?.connected ? 1 : 0}${ns0?.calibrated ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${ns1?.connected ? 1 : 0}${ns1?.calibrated ? 1 : 0}|${modelsKey}`;
     }
     if (state.screen === 'playing') {
       const t = state.tutorial;
@@ -158,7 +166,7 @@ export class UIManager {
       const cb = state.chipComebackTier ?? [0, 0];
       return `chip|${state.playMode}|${state.ruleset}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
     }
-    return `over|${state.ruleset}|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}|${state.matchStats?.grade ?? ''}|${state.matchStats?.endlessScore ?? 0}`;
+    return `over|${state.ruleset}|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}|${state.matchStats?.grade ?? ''}|${state.matchStats?.endlessScore ?? 0}|${state.matchOverCursor ?? 1}`;
   }
 
   public render(state: GameHUDState): void {
@@ -295,6 +303,7 @@ export class UIManager {
   private renderReadyCard(p: PlayerRuntimeHUD, idx: PlayerIndex, state: GameHUDState): string {
     const spec = CHARACTERS[p.charId];
     const showCalib = p.controlMode === 'motion';
+    const focus = state.readyFocusRow?.[idx] ?? 'char';
     const pctFlick = Math.round(p.input.flickSpeed * 100);
     return `
       <div class="ready-card ${p.ready ? 'is-ready' : ''}" style="--accent:${spec.accentHex}">
@@ -302,7 +311,7 @@ export class UIManager {
           <span class="rc-tag">P${idx + 1} ${idx === 0 ? '左侧/下方' : '右侧/对面'} · <b>${spec.name}</b></span>
           <span id="rc-src-${idx}" class="rc-src">${p.input.source === 'gamepad' ? '手柄已接入' : '键盘兜底'}</span>
         </div>
-        <div class="rc-char-row">
+        <div class="rc-char-row ${focus === 'char' ? 'pad-focus' : ''}">
           ${CHARACTER_ORDER.map((cid) => {
             const c = CHARACTERS[cid];
             const loaded = state.modelsLoaded[cid] ? 'GLB' : '3D';
@@ -317,11 +326,11 @@ export class UIManager {
           <p><strong>${spec.ultName}：</strong>${spec.ultShort}</p>
         </div>
         <div class="rc-bottom-row">
-          <div class="rc-mode-row">
+          <div class="rc-mode-row ${focus === 'control' ? 'pad-focus' : ''}">
             <button class="mode-pill ${p.controlMode === 'stick' ? 'active' : ''}" data-action="ctrl-stick" data-player="${idx}">摇杆</button>
             <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感</button>
           </div>
-          <button class="btn-ready ${p.ready ? 'ready-on' : ''}" data-action="ready-toggle" data-player="${idx}">
+          <button class="btn-ready ${p.ready ? 'ready-on' : ''} ${focus === 'ready' ? 'pad-focus' : ''}" data-action="ready-toggle" data-player="${idx}">
             ${p.ready ? '已准备（取消）' : '确认准备 (A)'}
           </button>
         </div>
@@ -333,7 +342,7 @@ export class UIManager {
                 const nsSupported = ns ? ns.supported : this.game.isNsGyroSupported();
                 const pctH = Math.round((p.input.motionHorizNorm ?? 0) * 100);
                 const pctV = Math.round((p.input.motionVertNorm ?? 0) * 100);
-                return `<div class="calib-box ${p.input.motionCalibrated || nsConnected ? 'ok' : ''}">
+                return `<div class="calib-box ${p.input.motionCalibrated || nsConnected ? 'ok' : ''} ${focus === 'calib' ? 'pad-focus' : ''}">
                   <div class="calib-top">
                     <span>${nsConnected ? `NS 原生陀螺仪已连接` : p.input.motionCalibrated ? '体感校准已通过' : '连接 NS 陀螺仪或轻甩激活'}</span>
                     ${!p.input.motionCalibrated && !nsConnected ? `<button class="btn-link" data-action="skip-calib" data-player="${idx}">跳过校准</button>` : ''}
@@ -354,8 +363,9 @@ export class UIManager {
                     <div class="calib-axis"><em>左右甩·切削</em><div class="calib-bar"><div id="calib-h-${idx}" class="calib-fill cyan" style="width:${pctH}%"></div></div></div>
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
-                  <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.0]</div>` : ''}
+                  <div class="calib-rule">自动跑位 · 左右切削 · 上下扣杀 · 按住 RT/ZR 甩放必杀 · A 跳过/归零 · ←→ 调灵敏度(${p.motionSensitivity.toFixed(1)}×)</div>
+                  <div class="calib-rule" style="color:#64748b">首次连接 NS 原生陀螺仪需点一次浏览器授权，配对后下次自动重连</div>
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.1]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -372,6 +382,7 @@ export class UIManager {
   private buildReady(state: GameHUDState): void {
     const scoreOpts = state.ruleset === 'classic' ? [5, 7] : [15, 30];
     const is2p = state.playMode === '2p';
+    const focus0 = state.readyFocusRow?.[0] ?? 'char';
     const p0Spec = CHARACTERS[state.players[0].charId];
     const p1Spec = CHARACTERS[state.players[1].charId];
 
@@ -379,8 +390,8 @@ export class UIManager {
       <div class="overlay ready-overlay">
         ${is2p ? '<div class="split-divider"></div>' : ''}
         <div class="ready-topbar">
-          <button class="btn-ghost" data-action="home">← 返回首页</button>
-          <div class="switch-group">
+          <button class="btn-ghost" data-action="home">← 返回首页 (B)</button>
+          <div class="switch-group ${focus0 === 'ruleset' ? 'pad-focus' : ''}">
             <button class="seg-btn ${state.ruleset === 'classic' ? 'active' : ''}" data-action="ruleset-classic">经典竞技</button>
             <button class="seg-btn ${state.ruleset === 'chaos' ? 'active' : ''}" data-action="ruleset-chaos">超频乱斗</button>
             ${!is2p ? `<button class="seg-btn ${state.ruleset === 'endless' ? 'active' : ''}" data-action="ruleset-endless">无尽生存</button>` : ''}
@@ -388,7 +399,7 @@ export class UIManager {
           ${
             state.ruleset === 'endless'
               ? `<span class="ready-info-pill">3 条命 · 球速递增 · 每 10 拍抽海克斯</span>`
-              : `<div class="switch-group">
+              : `<div class="switch-group ${focus0 === 'score' ? 'pad-focus' : ''}">
                   ${scoreOpts
                     .map(
                       (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
@@ -398,14 +409,14 @@ export class UIManager {
           }
           ${
             !is2p && state.ruleset !== 'endless'
-              ? `<div class="switch-group">
+              ? `<div class="switch-group ${focus0 === 'ai' ? 'pad-focus' : ''}">
                   ${AI_ORDER.map(
                     (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
                   ).join('')}
                 </div>`
               : ''
           }
-          <div class="switch-group">
+          <div class="switch-group ${focus0 === 'theme' ? 'pad-focus' : ''}">
             ${COURT_THEME_ORDER.map(
               (th) => `<button class="seg-btn ${(state.courtTheme ?? 'neon') === th ? 'active' : ''}" data-action="court-theme" data-theme="${th}">${COURT_THEME_META[th].shortName}</button>`,
             ).join('')}
@@ -435,6 +446,7 @@ export class UIManager {
           ${this.renderReadyCard(state.players[0], 0, state)}
           ${is2p ? this.renderReadyCard(state.players[1], 1, state) : ''}
         </div>
+        <div class="ready-pad-bar">手柄操控：↑↓ 选设置项 · ←→ 切换 · X 切模式 · Y 换球场 · LB/RB 切体感 · A/Start 开打 · B 返回 · Back 静音</div>
       </div>
     `;
   }
@@ -464,7 +476,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.0]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.1]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -538,6 +550,7 @@ export class UIManager {
     const items: Array<{ label: string; action: string }> = [
       { label: '继续对局', action: 'pause-resume' },
       { label: state.tutorial?.active ? '重开教学' : '重开本局', action: 'pause-restart' },
+      { label: state.muted ? '开启音效（当前静音）' : '关闭音效（静音）', action: 'mute' },
       { label: '重玩新手教学', action: 'start-tutorial' },
       { label: '返回选人', action: 'back-ready' },
       { label: '返回首页', action: 'home' },
@@ -621,7 +634,7 @@ export class UIManager {
           <button class="btn-tiny" data-action="skip-tutorial">回首页</button>
         </div>
       </div>
-      <div class="practice-hint">RS/IJKL 2D落点光标 · LT/Q 青蓝切削 · RT/E 低平暴扣 · 精确时机单按反制必杀 · 满能 LT+RT 必杀特写 · LB/RB 换角色</div>
+      <div class="practice-hint">LB/RB 换角色 · X 去单人赛 · Y 重播教学 · Start 暂停 · LT/Q 切削 · RT/E 暴扣 · 满能 LT+RT 必杀</div>
     `;
   }
 
@@ -686,7 +699,7 @@ export class UIManager {
             <button class="btn-tiny" data-action="mute">${state.muted ? '静音' : '音效'}</button>
           </div>
         </div>
-        ${tut?.active && !tut.freePractice ? '<button class="btn-tiny tut-skip-btn" data-action="skip-tutorial">跳过教学</button>' : ''}
+        ${tut?.active && !tut.freePractice ? '<button class="btn-tiny tut-skip-btn" data-action="skip-tutorial">跳过教学 (Back)</button>' : ''}
         ${this.renderPracticeBar(state)}
         <div id="court-event-pill" class="court-event-pill" style="display:none"></div>
         <div id="speed-meter" class="speed-meter" style="display:none"></div>
@@ -1089,7 +1102,7 @@ export class UIManager {
               })
               .join('')}
           </div>
-          <div class="chip-status">${picked ? `已选：【${CHIP_RARITY_META[CHIPS[picked].rarity].label}】${CHIPS[picked].name}` : '左右选卡 · A 确认 · Y / R 换一批（已选海克斯本局不再重复）'}</div>
+          <div class="chip-status">${picked ? `已选：【${CHIP_RARITY_META[CHIPS[picked].rarity].label}】${CHIPS[picked].name}` : '←→ 选卡 · A 确认 · X / Y / R 换一批（已选海克斯本局不再重复）'}</div>
         </div>
       `;
     };
@@ -1195,10 +1208,11 @@ export class UIManager {
           </div>
           ${buildChipsHtml}
           <div class="end-actions">
-            <button class="btn-poster" data-action="export-poster">保存战绩图 (晒图参赛)</button>
-            <button class="btn-primary" data-action="rematch">再来一局 (A)</button>
-            <button class="btn-secondary" data-action="back-ready">返回选人 (B)</button>
+            <button class="btn-poster ${(state.matchOverCursor ?? 1) === 0 ? 'focused' : ''}" data-action="export-poster">保存战绩图 (X/Y)</button>
+            <button class="btn-primary ${(state.matchOverCursor ?? 1) === 1 ? 'focused' : ''}" data-action="rematch">再来一局 (A)</button>
+            <button class="btn-secondary ${(state.matchOverCursor ?? 1) === 2 ? 'focused' : ''}" data-action="back-ready">返回选人 (B)</button>
           </div>
+          <div class="end-pad-hint">←→ 选按钮 · A 确认 · X/Y 直接存战绩图 · B 返回选人 · Back 静音</div>
         </div>
       </div>
     `;
