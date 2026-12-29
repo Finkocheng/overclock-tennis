@@ -49,7 +49,26 @@ export type Ruleset = 'classic' | 'chaos';
 export type ControlMode = 'stick' | 'motion';
 export type CharacterId = 'penguin' | 'lion' | 'mecha';
 export type AiDifficulty = 'novice' | 'pro' | 'overclock';
-export type ChipId = 'giant_racket' | 'triple_ball' | 'trigger_overload' | 'mega_bomb';
+export type ChipRarity = 'silver' | 'gold' | 'prismatic';
+export type ChipId =
+  | 'giant_racket'
+  | 'triple_ball'
+  | 'trigger_overload'
+  | 'mega_bomb'
+  | 'ghost_ball'
+  | 'wall_ricochet'
+  | 'super_banana'
+  | 'gravity_drop'
+  | 'magma_mine'
+  | 'holo_decoy'
+  | 'slow_zone'
+  | 'all_frost'
+  | 'turbo_charge'
+  | 'parry_master'
+  | 'ult_echo'
+  | 'energy_siphon'
+  | 'chrono_save'
+  | 'blink_dash';
 export type SwingSide = 'left' | 'right' | 'dual';
 export type PlayerIndex = 0 | 1;
 export type DebuffType = 'none' | 'frozen' | 'burn' | 'shock';
@@ -106,39 +125,42 @@ export const PARRY_PERFECT_RADIUS = 1.35; // 精确回击距离甜心半径
 export const PARRY_EARLY_LATE_RADIUS = 2.45; // 偏早/偏晚勉强接球触发负面效果半径
 export const PARRY_WHIFF_COOLDOWN_S = 0.34; // 挥空硬直冷却，防连点糊弄极窄判定窗
 
-// 超频乱斗同类卡牌线性叠加常数与工具函数
-export const CHIP_RACKET_SCALE_STEP = 0.25; // 每张球拍增大卡模型与碰撞体积同步 +25%
-export const CHIP_OVERLOAD_SPEED_STEP = 0.10; // 每张扳机超载卡暴扣球速 +10%
+// 超频乱斗海克斯（18 张不可重复，单选即质变，含白银/黄金/棱彩三档稀有度）
+export const CHIP_RACKET_SCALE_STEP = 0.4;
+export const CHIP_OVERLOAD_SPEED_STEP = 0.25;
+
+export const CHIP_RARITY_META: Record<ChipRarity, { label: string; color: string; bg: string }> = {
+  silver: { label: '白银', color: '#64748b', bg: '#f1f5f9' },
+  gold: { label: '黄金', color: '#d97706', bg: '#fffbeb' },
+  prismatic: { label: '✦ 棱彩', color: '#a855f7', bg: '#faf5ff' },
+};
+
+export function hasChip(chips: readonly ChipId[], id: ChipId): boolean {
+  return chips.includes(id);
+}
 
 export function countChipStacks(chips: readonly ChipId[], id: ChipId): number {
-  let count = 0;
-  for (let i = 0; i < chips.length; i++) {
-    if (chips[i] === id) count++;
-  }
-  return count;
+  return chips.includes(id) ? 1 : 0;
 }
 
 export function getRacketScaleMultiplier(chips: readonly ChipId[]): number {
-  return 1 + countChipStacks(chips, 'giant_racket') * CHIP_RACKET_SCALE_STEP;
+  return hasChip(chips, 'giant_racket') ? 1.4 : 1.0;
 }
 
 export function getSweetRadiusMultiplier(chips: readonly ChipId[]): number {
-  return 1 + countChipStacks(chips, 'giant_racket') * CHIP_RACKET_SCALE_STEP;
+  return hasChip(chips, 'giant_racket') ? 1.4 : 1.0;
 }
 
 export function getTripleBallCount(chips: readonly ChipId[]): number {
-  const stacks = countChipStacks(chips, 'triple_ball');
-  return stacks > 0 ? Math.min(6, 2 + stacks) : 1;
+  return hasChip(chips, 'triple_ball') ? 3 : 1;
 }
 
-export function getMegaBombRallyInterval(chips: readonly ChipId[]): number {
-  const stacks = countChipStacks(chips, 'mega_bomb');
-  return Math.max(1, 4 - stacks);
+export function getMegaBombRallyInterval(_chips: readonly ChipId[]): number {
+  return 3;
 }
 
-export function getMegaBombDuration(chips: readonly ChipId[]): number {
-  const stacks = countChipStacks(chips, 'mega_bomb');
-  return Math.max(2.0, 4.5 - stacks * 0.5);
+export function getMegaBombDuration(_chips: readonly ChipId[]): number {
+  return 3.5;
 }
 
 // 角色配置表
@@ -212,11 +234,11 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
 
 export const CHARACTER_ORDER: CharacterId[] = ['penguin', 'lion', 'mecha'];
 
-// 4 款超频芯片（支持同类卡牌多次选取线性叠加）
+// 18 张海克斯强化卡（白银 3 / 黄金 9 / 棱彩 6，本局不重复）
 export interface ChipSpec {
   id: ChipId;
   name: string;
-  tag: string;
+  rarity: ChipRarity;
   desc: string;
   color: string;
 }
@@ -225,34 +247,151 @@ export const CHIPS: Record<ChipId, ChipSpec> = {
   giant_racket: {
     id: 'giant_racket',
     name: '巨无霸拍',
-    tag: '可叠加 +25%',
-    desc: '球拍 3D 模型与接球判定范围同步放大 25%，重复选取线性累加',
-    color: '#22c55e',
+    rarity: 'gold',
+    desc: '球拍直接变大一圈，接球范围大涨 40%，怎么挥都容易打中。',
+    color: '#f59e0b',
   },
   triple_ball: {
     id: 'triple_ball',
     name: '多球齐发',
-    tag: '可叠加分裂',
-    desc: '满力击球分裂为 3 颗实体球（每叠加 1 层再 +1 球），漏掉任意 1 颗判丢分清场',
-    color: '#38bdf8',
+    rarity: 'prismatic',
+    desc: '重扣一下飞出 3 颗真球，对手漏接任意一颗就直接丢分。',
+    color: '#c084fc',
   },
   trigger_overload: {
     id: 'trigger_overload',
-    name: '扳机超载',
-    tag: '可叠加 +10% 球速',
-    desc: '踩底击球触发短顿帧、镜头回弹与必带击飞；每层额外 +10% 暴扣球速与冲击力',
-    color: '#f55b00',
+    name: '重炮超载',
+    rarity: 'gold',
+    desc: '重扣球速飙升 25%，打中直接把对手震退一大步。',
+    color: '#f97316',
   },
   mega_bomb: {
     id: 'mega_bomb',
-    name: '巨型炸弹',
-    tag: '可叠加加速爆破',
-    desc: '每满 3 拍变身 4s 引信炸弹；每叠加 1 层触发更频繁且引信缩短 0.5s',
+    name: '定时炸弹',
+    rarity: 'gold',
+    desc: '每来回打满 3 拍，球变成 3.5 秒炸弹，炸在谁那边谁丢分。',
     color: '#ef4444',
+  },
+  ghost_ball: {
+    id: 'ghost_ball',
+    name: '幽灵隐身球',
+    rarity: 'prismatic',
+    desc: '球过网就隐身，只留地上黑影，飞到对手脸前才会现形。',
+    color: '#a855f7',
+  },
+  wall_ricochet: {
+    id: 'wall_ricochet',
+    name: '碰墙反弹',
+    rarity: 'gold',
+    desc: '普通球打到左右边墙会弹回来继续飞，专门偷袭大死角。',
+    color: '#06b6d4',
+  },
+  super_banana: {
+    id: 'super_banana',
+    name: '超级香蕉球',
+    rarity: 'gold',
+    desc: '切削和左右甩拍拐弯更狠，先往场外飘，再猛拐回死角。',
+    color: '#0ea5e9',
+  },
+  gravity_drop: {
+    id: 'gravity_drop',
+    name: '急坠下旋球',
+    rarity: 'prismatic',
+    desc: '球飞过网后突然往下猛栽，落地弹不起来，专坑不爱跑网前的。',
+    color: '#8b5cf6',
+  },
+  magma_mine: {
+    id: 'magma_mine',
+    name: '熔岩地雷',
+    rarity: 'gold',
+    desc: '重扣落地会埋一颗地雷（最多 3 颗），对手踩到会炸飞还减速。',
+    color: '#ea580c',
+  },
+  holo_decoy: {
+    id: 'holo_decoy',
+    name: '真假分身球',
+    rarity: 'prismatic',
+    desc: '重扣时顺手丢一颗紫色假球飞向另一边骗走位，假球漏了不扣分。',
+    color: '#d946ef',
+  },
+  slow_zone: {
+    id: 'slow_zone',
+    name: '重力泥潭',
+    rarity: 'silver',
+    desc: '连续打满 3 拍，会在对手脚下铺一片减速圈，踩进去跑得像乌龟。',
+    color: '#94a3b8',
+  },
+  all_frost: {
+    id: 'all_frost',
+    name: '全场结冰',
+    rarity: 'gold',
+    desc: '不管选哪个角色，切削和左右甩拍都会结冰；企鹅拿了冰面大一倍。',
+    color: '#38bdf8',
+  },
+  turbo_charge: {
+    id: 'turbo_charge',
+    name: '极速攒大',
+    rarity: 'silver',
+    desc: '每次打球涨的能量多 60%，来回打两三拍就能放大招。',
+    color: '#64748b',
+  },
+  parry_master: {
+    id: 'parry_master',
+    name: '弹反大师',
+    rarity: 'gold',
+    desc: '接对手大招的时机宽了一倍，弹反成功直接回 60 能量并强力反杀。',
+    color: '#eab308',
+  },
+  ult_echo: {
+    id: 'ult_echo',
+    name: '大招回响',
+    rarity: 'prismatic',
+    desc: '放完大招立刻返还 35% 能量，而且大招飞得更快、控人更久。',
+    color: '#ec4899',
+  },
+  energy_siphon: {
+    id: 'energy_siphon',
+    name: '吸星大法',
+    rarity: 'gold',
+    desc: '每次重扣或弹反成功，直接从对手能量条偷 15% 能量过来自己用。',
+    color: '#a21caf',
+  },
+  chrono_save: {
+    id: 'chrono_save',
+    name: '子弹时间救命',
+    rarity: 'prismatic',
+    desc: '每分保命一次：球快落地前自动变慢动作，还把救球范围拉大帮你极限救回。',
+    color: '#3b82f6',
+  },
+  blink_dash: {
+    id: 'blink_dash',
+    name: '闪现救球',
+    rarity: 'silver',
+    desc: '跑得快 22%；球离得有点远时挥拍，人物会瞬间闪现过去把球救回来。',
+    color: '#64748b',
   },
 };
 
-export const CHIP_ORDER: ChipId[] = ['giant_racket', 'triple_ball', 'trigger_overload', 'mega_bomb'];
+export const CHIP_ORDER: ChipId[] = [
+  'giant_racket',
+  'triple_ball',
+  'trigger_overload',
+  'mega_bomb',
+  'ghost_ball',
+  'wall_ricochet',
+  'super_banana',
+  'gravity_drop',
+  'magma_mine',
+  'holo_decoy',
+  'slow_zone',
+  'all_frost',
+  'turbo_charge',
+  'parry_master',
+  'ult_echo',
+  'energy_siphon',
+  'chrono_save',
+  'blink_dash',
+];
 
 // 3 档单人 AI 配置
 export interface AiConfig {
@@ -349,6 +488,7 @@ export interface PlayerInputSnapshot {
   lastSampleAt: number; // performance.now()
   buttonAPressed: boolean;
   buttonBPressed: boolean;
+  buttonYPressed?: boolean;
   buttonLBPressed: boolean;
   buttonRBPressed: boolean;
   buttonStartPressed: boolean;
@@ -451,6 +591,8 @@ export interface GameHUDState {
   chipChoices: [ChipId[], ChipId[]];
   chipCursor: [number, number];
   chipPicked: [ChipId | null, ChipId | null];
+  chipRerollsLeft?: [number, number];
+  chronoActive?: boolean;
   players: [PlayerRuntimeHUD, PlayerRuntimeHUD];
   connectedGamepads: number;
   modelsLoaded: Record<CharacterId, boolean>;

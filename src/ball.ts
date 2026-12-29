@@ -23,6 +23,11 @@ export interface BallShotParams {
   fromBlock?: boolean;
   fromOverload?: boolean;
   fromServe?: boolean;
+  isGhost?: boolean;
+  ricochetWall?: boolean;
+  gravityDrop?: boolean;
+  isDecoy?: boolean;
+  plantMine?: boolean;
 }
 
 interface TrailStyle {
@@ -92,6 +97,13 @@ export class TennisBall {
   public fromBlock = false;
   public fromOverload = false;
   public fromServe = false;
+  public isGhost = false;
+  public ricochetWall = false;
+  public ricochetDone = false;
+  public gravityDrop = false;
+  public isDecoy = false;
+  public plantMine = false;
+  public frostBig = false;
 
   public bounceCount = 0;
   public crossedNet = false;
@@ -133,6 +145,8 @@ export class TennisBall {
         emissive: 0x84cc16,
         emissiveIntensity: 0.35,
         roughness: 0.32,
+        transparent: true,
+        opacity: 1.0,
       }),
     );
     this.coreMesh.castShadow = true;
@@ -264,6 +278,9 @@ export class TennisBall {
   }
 
   private getTrailStyle(): TrailStyle {
+    if (this.isDecoy) {
+      return { headColor: 0xf5d0fe, tailColor: 0xc026d3, width: 0.16, opacity: 0.62, zigzag: 0 };
+    }
     if (this.isBomb) {
       return { headColor: 0xfef08a, tailColor: 0xef4444, width: 0.25, opacity: 0.85, zigzag: 0 };
     }
@@ -284,6 +301,12 @@ export class TennisBall {
     }
     if (this.special === 'flame_power') {
       return { headColor: 0xfef08a, tailColor: 0xf55b00, width: 0.22, opacity: 0.82, zigzag: 0 };
+    }
+    if (this.gravityDrop) {
+      return { headColor: 0xddd6fe, tailColor: 0x7c3aed, width: 0.2, opacity: 0.82, zigzag: 0 };
+    }
+    if (this.isGhost) {
+      return { headColor: 0xf3e8ff, tailColor: 0xa855f7, width: 0.15, opacity: 0.52, zigzag: 0 };
     }
     if (this.tier >= 3) {
       // 太阳陨石：赤金宽带
@@ -415,8 +438,11 @@ export class TennisBall {
     this.clearTrail();
     this.trailHistory.push(params.start.clone());
 
-    // 普通球落点钳位在界内（留 0.3m 安全边距），避免新手误抽界外
-    const clampedX = Math.max(-(HALF_W - SAFE_MARGIN), Math.min(HALF_W - SAFE_MARGIN, params.targetX));
+    // 普通球落点钳位在界内；携带「碰墙反弹」且瞄准偏边时允许推至边墙外触发镜面折返
+    let clampedX = Math.max(-(HALF_W - SAFE_MARGIN), Math.min(HALF_W - SAFE_MARGIN, params.targetX));
+    if (params.ricochetWall && !params.isDecoy && Math.abs(params.targetX) >= 1.5) {
+      clampedX = Math.sign(params.targetX) * (HALF_W + 2.2);
+    }
     const clampedZ = Math.max(-(HALF_L - SAFE_MARGIN), Math.min(HALF_L - SAFE_MARGIN, params.targetZ));
     this.targetPos.set(clampedX, 0.24, clampedZ);
 
@@ -430,6 +456,13 @@ export class TennisBall {
     this.fromBlock = !!params.fromBlock;
     this.fromOverload = !!params.fromOverload;
     this.fromServe = !!params.fromServe;
+    this.isGhost = !!params.isGhost && !params.isDecoy;
+    this.ricochetWall = !!params.ricochetWall && !params.isDecoy;
+    this.ricochetDone = false;
+    this.gravityDrop = !!params.gravityDrop && !params.isDecoy;
+    this.isDecoy = !!params.isDecoy;
+    this.plantMine = !!params.plantMine && !params.isDecoy;
+    this.frostBig = false;
 
     this.mesh.position.copy(this.position);
     this.syncAppearance();
@@ -445,6 +478,13 @@ export class TennisBall {
     this.hasLandedFirst = false;
     this.laserBounced = false;
     this.hitCooldown = 0.16;
+    this.isGhost = false;
+    this.ricochetWall = false;
+    this.ricochetDone = false;
+    this.gravityDrop = false;
+    this.isDecoy = false;
+    this.plantMine = false;
+    this.frostBig = false;
 
     this.startPos.copy(start);
     this.position.copy(start);
@@ -480,8 +520,17 @@ export class TennisBall {
     this.bombMesh.visible = this.isBomb;
     this.fuseMesh.visible = this.isBomb;
     this.coreMesh.visible = !this.isBomb;
+    coreMat.opacity = 1.0;
 
-    if (this.special === 'laser_ult') {
+    if (this.isDecoy) {
+      this.mesh.scale.setScalar(1.06);
+      coreMat.color.setHex(0xe9d5ff);
+      coreMat.emissive.setHex(0xc084fc);
+      coreMat.emissiveIntensity = 1.35;
+      coreMat.opacity = 0.78;
+      glowMat.color.setHex(0xc084fc);
+      glowMat.opacity = 0.36;
+    } else if (this.special === 'laser_ult') {
       this.mesh.scale.setScalar(1.9);
       coreMat.color.setHex(0x67e8f9);
       coreMat.emissive.setHex(0x00d4ff);
@@ -544,6 +593,10 @@ export class TennisBall {
         glowMat.color.setHex(0xfacc15);
         glowMat.opacity = 0.52;
       }
+      if (this.gravityDrop && this.tier === 0) {
+        glowMat.color.setHex(0x8b5cf6);
+        glowMat.opacity = 0.32;
+      }
     }
   }
 
@@ -557,6 +610,7 @@ export class TennisBall {
     crossedNet: boolean;
     hitNetTop: boolean;
     laserWallBounce: THREE.Vector3 | null;
+    wallRicochet: THREE.Vector3 | null;
     outBackLine: boolean;
     bombTick: 'normal' | 'urgent' | null;
     bombExploded: boolean;
@@ -566,6 +620,7 @@ export class TennisBall {
       crossedNet: false,
       hitNetTop: false,
       laserWallBounce: null as THREE.Vector3 | null,
+      wallRicochet: null as THREE.Vector3 | null,
       outBackLine: false,
       bombTick: null as 'normal' | 'urgent' | null,
       bombExploded: false,
@@ -613,34 +668,53 @@ export class TennisBall {
       const x = THREE.MathUtils.lerp(this.startPos.x, this.targetPos.x, t) + Math.sin(t * Math.PI) * this.curveX;
       const z = THREE.MathUtils.lerp(this.startPos.z, this.targetPos.z, t);
       const baseH = THREE.MathUtils.lerp(this.startPos.y, this.targetPos.y, t);
-      const y = baseH + 4 * this.arcHeight * t * (1 - t);
+      let y = baseH + 4 * this.arcHeight * t * (1 - t);
+      if (this.gravityDrop && t > 0.48) {
+        const u = (t - 0.48) / 0.52;
+        const dropH = Math.max(0, 1 - u * u * 1.55);
+        y = baseH + this.arcHeight * dropH;
+      }
       this.position.set(x, Math.max(0.24, y), z);
 
-      // 检测是否过网
-      if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
-        this.crossedNet = true;
-        events.crossedNet = true;
-        if (this.position.y < NET_H + 0.14) {
-          this.position.y = NET_H + 0.2;
-          this.duration *= 1.14; // 擦网减速过网，不判死球
-          events.hitNetTop = true;
+      // 普通球碰墙反弹海克斯：飞到左右边墙时镜面折返回场内
+      if (this.ricochetWall && !this.ricochetDone && Math.abs(x) >= HALF_W - 0.14) {
+        this.ricochetDone = true;
+        const wallSign = Math.sign(x);
+        events.wallRicochet = this.position.clone();
+        this.startPos.copy(this.position);
+        const inwardOffset = Math.min(4.2, Math.max(1.8, Math.abs(this.targetPos.x - x) * 1.1));
+        this.targetPos.x = wallSign * (HALF_W - 0.55 - inwardOffset);
+        this.duration = Math.max(0.24, this.duration - this.flightTime);
+        this.flightTime = 0;
+        this.arcHeight = Math.max(0.35, this.arcHeight * 0.48);
+        this.curveX = 0;
+      } else {
+        // 检测是否过网
+        if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
+          this.crossedNet = true;
+          events.crossedNet = true;
+          if (this.position.y < NET_H + 0.14) {
+            this.position.y = NET_H + 0.2;
+            this.duration *= 1.14; // 擦网减速过网，不判死球
+            events.hitNetTop = true;
+          }
         }
-      }
 
-      if (t >= 1) {
-        this.postBounce = true;
-        this.bounceCount = 1;
-        this.hasLandedFirst = true;
-        events.bounced = true;
+        if (t >= 1) {
+          this.postBounce = true;
+          this.bounceCount = 1;
+          this.hasLandedFirst = true;
+          events.bounced = true;
 
-        const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
-        const dx = (this.targetPos.x - this.startPos.x) / this.duration;
-        const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
-        this.vel.set(
-          dx * 0.65,
-          this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2,
-          dirZ * Math.max(6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul),
-        );
+          const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
+          const dx = (this.targetPos.x - this.startPos.x) / this.duration;
+          const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
+          this.vel.set(
+            dx * 0.65,
+            this.gravityDrop ? 2.05 : this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2,
+            dirZ * Math.max(this.gravityDrop ? 4.0 : 6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul * (this.gravityDrop ? 0.65 : 1.0)),
+          );
+        }
       }
     } else {
       // 第一次落地后的自然弹跳（二次落地判丢分）
@@ -662,6 +736,21 @@ export class TennisBall {
     this.mesh.rotation.y += dt * 6;
     this.syncShadow();
     this.updateTrail(dt);
+
+    // 幽灵隐身球：过网后隐身只留地面黑影，飞到落点前 3.0m 逐渐现形
+    if (this.isGhost && !this.isBomb && !this.linearMode) {
+      const coreMat = this.coreMesh.material as THREE.MeshStandardMaterial;
+      const glowMat = this.glowMesh.material as THREE.MeshBasicMaterial;
+      let alpha = 1.0;
+      if (this.crossedNet && !this.postBounce) {
+        const dRem = Math.hypot(this.targetPos.x - this.position.x, this.targetPos.z - this.position.z);
+        alpha = dRem >= 3.0 ? 0.08 : 0.08 + (1 - dRem / 3.0) * 0.92;
+      }
+      coreMat.opacity = alpha;
+      glowMat.opacity = Math.min(glowMat.opacity, alpha * 0.5);
+      this.trailMat.opacity *= alpha;
+    }
+
     return events;
   }
 }

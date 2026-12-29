@@ -20,6 +20,7 @@ const NS_PEAK_WINDOW_MS = 20; // 方向峰值采样窗口（区分左右甩 vs �
 interface PerPlayerInputState {
   prevA: boolean;
   prevB: boolean;
+  prevY: boolean;
   prevLB: boolean;
   prevRB: boolean;
   prevStart: boolean;
@@ -71,6 +72,7 @@ function createInitialState(): PerPlayerInputState {
   return {
     prevA: false,
     prevB: false,
+    prevY: false,
     prevLB: false,
     prevRB: false,
     prevStart: false,
@@ -249,6 +251,7 @@ export class InputManager {
     let rt = 0;
     let aNow = false;
     let bNow = false;
+    let yNow = false;
     let lbNow = false;
     let rbNow = false;
     let startNow = false;
@@ -279,6 +282,7 @@ export class InputManager {
       rt = Math.max(0, Math.min(1, pad.buttons[7]?.value ?? 0));
       aNow = !!pad.buttons[0]?.pressed;
       bNow = !!pad.buttons[1]?.pressed;
+      yNow = !!pad.buttons[3]?.pressed;
       lbNow = !!pad.buttons[4]?.pressed;
       rbNow = !!pad.buttons[5]?.pressed;
       startNow = !!pad.buttons[9]?.pressed;
@@ -346,6 +350,7 @@ export class InputManager {
       if (this.keyEdges.has('ArrowDown') || this.keyEdges.has('KeyS')) dpadD = true;
       if (this.keyEdges.has('KeyZ')) lbNow = true;
       if (this.keyEdges.has('KeyC')) rbNow = true;
+      if (this.keyEdges.has('KeyR')) yNow = true;
     } else if (!pad) {
       // 无二手柄时的双人本地调试键位
       const mx = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
@@ -457,6 +462,7 @@ export class InputManager {
 
     const aPressed = aNow && !st.prevA;
     const bPressed = bNow && !st.prevB;
+    const yPressed = yNow && !st.prevY;
     const lbPressed = lbNow && !st.prevLB;
     const rbPressed = rbNow && !st.prevRB;
     const startPressed = startNow && !st.prevStart;
@@ -467,6 +473,7 @@ export class InputManager {
 
     st.prevA = aNow;
     st.prevB = bNow;
+    st.prevY = yNow;
     st.prevLB = lbNow;
     st.prevRB = rbNow;
     st.prevStart = startNow;
@@ -756,6 +763,7 @@ export class InputManager {
       lastSampleAt: st.lastSampleAt,
       buttonAPressed: aPressed,
       buttonBPressed: bPressed,
+      buttonYPressed: yPressed,
       buttonLBPressed: lbPressed,
       buttonRBPressed: rbPressed,
       buttonStartPressed: startPressed,

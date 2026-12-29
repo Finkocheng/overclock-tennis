@@ -4,14 +4,13 @@ import {
   AI_ORDER,
   CHARACTER_ORDER,
   CHARACTERS,
-  CHIP_RACKET_SCALE_STEP,
+  CHIP_RARITY_META,
   CHIPS,
   ChipId,
   GameHUDState,
   PlayerIndex,
   PlayerRuntimeHUD,
   Vec2,
-  countChipStacks,
 } from './types';
 
 function renderStickSvg(pos: Vec2, trail: Vec2[], accent: string): string {
@@ -93,6 +92,7 @@ export class UIManager {
     else if (action === 'ns-recalib') this.game.recalibrateNsGyro(idx);
     else if (action === 'start-now') this.game.startMatch();
     else if (action === 'pick-chip') this.game.pickChip(idx, target.dataset.chip as ChipId);
+    else if (action === 'reroll-chip') this.game.rerollChips(idx);
     else if (action === 'rematch') this.game.startMatch();
     else if (action === 'back-ready') this.game.enterReady(this.game.getPlayMode());
     else if (action === 'mute') this.game.toggleMute();
@@ -134,7 +134,8 @@ export class UIManager {
       return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}|${t?.active ? 1 : 0}|${t?.freePractice ? 1 : 0}|${t?.maskOpen ? 1 : 0}|${t?.step ?? ''}|${t?.highlightHud ? 1 : 0}`;
     }
     if (state.screen === 'chip_select') {
-      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${p0.chips.length}|${p1.chips.length}`;
+      const rr = state.chipRerollsLeft ?? [0, 0];
+      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${p0.chips.length}|${p1.chips.length}`;
     }
     return `over|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}`;
   }
@@ -328,7 +329,7 @@ export class UIManager {
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
                   <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.3]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.4]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -427,7 +428,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.3]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.4]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -481,10 +482,7 @@ export class UIManager {
         ${
           stackedChips.length > 0
             ? `<div class="chip-tags">${stackedChips
-                .map(
-                  ({ id, count }) =>
-                    `<span style="border-color:${CHIPS[id].color}">${CHIPS[id].name}${count > 1 ? ` <b>×${count}</b>` : ''}</span>`,
-                )
+                .map(({ id }) => `<span class="rarity-${CHIPS[id].rarity}">${CHIPS[id].name}</span>`)
                 .join('')}</div>`
             : ''
         }
@@ -605,6 +603,7 @@ export class UIManager {
           <span id="debuff-msg-0"></span>
         </div>
         ${isSplit ? '<div id="debuff-vignette-1" class="debuff-vignette half-right" style="display:none"><span id="debuff-msg-1"></span></div>' : ''}
+        <div id="chrono-vignette" class="chrono-vignette" style="display:none"><span>⏱ 子弹时间救命！快挥拍</span></div>
         <div id="ult-alert" class="ult-alert" style="display:none">
           <div class="parry-alert-box">
             <span id="ult-alert-text">必杀来袭！等待金圈贴合精准出拍 (LT / RT)</span>
@@ -755,6 +754,11 @@ export class UIManager {
       } else {
         vig.style.display = 'none';
       }
+    }
+
+    const chronoEl = document.getElementById('chrono-vignette');
+    if (chronoEl) {
+      chronoEl.style.display = state.chronoActive ? 'flex' : 'none';
     }
 
     const bombEl = document.getElementById('bomb-timer');
@@ -955,47 +959,40 @@ export class UIManager {
   }
 
   private buildChipSelect(state: GameHUDState): void {
+    const rerolls = state.chipRerollsLeft ?? [0, 0];
     const renderSide = (idx: PlayerIndex) => {
       const choices = state.chipChoices[idx];
       const picked = state.chipPicked[idx];
-      const owned = state.players[idx].chips;
+      const rrLeft = rerolls[idx];
       return `
         <div class="chip-panel">
-          <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选择超频芯片（可叠加）</h3>
+          <div class="chip-head-row">
+            <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选一张海克斯</h3>
+            <button class="chip-reroll-btn" data-action="reroll-chip" data-player="${idx}" ${picked !== null || rrLeft <= 0 ? 'disabled' : ''}>换一批 (${rrLeft})</button>
+          </div>
           <div class="chip-list">
             ${choices
               .map((cid, ci) => {
                 const c = CHIPS[cid];
-                const curStacks = countChipStacks(owned, cid);
+                const rm = CHIP_RARITY_META[c.rarity];
                 const isSelected = picked === cid;
                 const isCursor = state.chipCursor[idx] === ci && picked === null;
-                let stackHint = '';
-                if (curStacks > 0) {
-                  if (cid === 'giant_racket') {
-                    const curScale = Math.round((1 + curStacks * CHIP_RACKET_SCALE_STEP) * 100);
-                    const nextScale = Math.round((1 + (curStacks + 1) * CHIP_RACKET_SCALE_STEP) * 100);
-                    stackHint = `<span class="chip-stack-badge">叠加 ×${curStacks} → ×${curStacks + 1} (${curScale}%→${nextScale}%)</span>`;
-                  } else {
-                    stackHint = `<span class="chip-stack-badge">叠加 ×${curStacks} → ×${curStacks + 1}</span>`;
-                  }
-                }
-                return `<button class="chip-card ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-chip="${cid}">
-                  <span class="chip-tag">${c.tag}</span>
-                  ${stackHint}
+                return `<button class="chip-card rarity-${c.rarity} ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-chip="${cid}">
+                  <span class="chip-rarity-badge ${c.rarity}">${rm.label}</span>
                   <strong>${c.name}</strong>
                   <p>${c.desc}</p>
                 </button>`;
               })
               .join('')}
           </div>
-          <div class="chip-status">${picked ? `已选：${CHIPS[picked].name}（当前 ×${countChipStacks(owned, picked)}）` : '点击卡片或按 A 键确认（重复选取线性累加）'}</div>
+          <div class="chip-status">${picked ? `已选：【${CHIP_RARITY_META[CHIPS[picked].rarity].label}】${CHIPS[picked].name}` : '左右选卡 · A 确认 · Y / R 换一批（已选海克斯本局不再重复）'}</div>
         </div>
       `;
     };
 
     this.root.innerHTML = `
       <div class="overlay chip-overlay">
-        <div id="chip-timer" class="chip-timer">超频芯片三选一 · ${Math.ceil(state.chipSelectTimer)}s</div>
+        <div id="chip-timer" class="chip-timer">海克斯三选一 · ${Math.ceil(state.chipSelectTimer)}s</div>
         <div class="chip-grid ${state.playMode === '2p' ? 'two-col' : 'one-col'}">
           ${renderSide(0)}
           ${state.playMode === '2p' ? renderSide(1) : ''}
@@ -1006,7 +1003,7 @@ export class UIManager {
 
   private patchChipSelect(state: GameHUDState): void {
     const timerEl = document.getElementById('chip-timer');
-    if (timerEl) timerEl.textContent = `超频芯片三选一 · ${Math.ceil(state.chipSelectTimer)}s`;
+    if (timerEl) timerEl.textContent = `海克斯三选一 · ${Math.ceil(state.chipSelectTimer)}s`;
   }
 
   private buildMatchOver(state: GameHUDState): void {

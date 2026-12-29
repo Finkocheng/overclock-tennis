@@ -70,9 +70,9 @@ export class AiController {
       };
     }
 
-    // 寻找最威胁的朝 AI 半场（z < 0）飞来的球
+    // 筛选最威胁的朝 AI 半场（z < 0）飞来的真球（过滤幻影假球防止 AI 卡死）
     const incoming = balls
-      .filter((b) => b.active && b.lastHitter === 0)
+      .filter((b) => b.active && !b.isDecoy && b.lastHitter === 0)
       .sort((a, b) => a.position.z - b.position.z);
     const targetBall = incoming[0] ?? null;
 

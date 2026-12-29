@@ -83,6 +83,27 @@ interface AimZone2D {
   oppSign: -1 | 1;
 }
 
+interface MagmaMine {
+  group: THREE.Group;
+  outerMat: THREE.MeshBasicMaterial;
+  x: number;
+  z: number;
+  ownerIndex: 0 | 1;
+  ttl: number;
+  phase: number;
+}
+
+interface SlowZone {
+  group: THREE.Group;
+  inner: THREE.Mesh;
+  discMat: THREE.MeshBasicMaterial;
+  x: number;
+  z: number;
+  radius: number;
+  ownerIndex: 0 | 1;
+  ttl: number;
+}
+
 export class SceneManager {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
@@ -143,6 +164,8 @@ export class SceneManager {
   private laserTrails: LaserTrail[] = [];
   private slashEffects: SlashVfx[] = [];
   private shockwaves: ShockwaveVfx[] = [];
+  private mines: MagmaMine[] = [];
+  private slowZones: SlowZone[] = [];
 
   // 2D 地面落点光标系统（对方半场有效边界框 + 动态十字投影线 + 发光落点靶标 + 脚下引导线）
   private aimMarkers: [THREE.Group, THREE.Group];
@@ -1688,6 +1711,21 @@ export class SceneManager {
       (l.mesh.material as THREE.Material).dispose();
     }
     this.laserTrails = [];
+    for (const m of this.mines) {
+      this.removeMineObject(m);
+    }
+    this.mines = [];
+    for (const sz of this.slowZones) {
+      this.scene.remove(sz.group);
+      sz.group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.geometry.dispose();
+          (mesh.material as THREE.Material).dispose();
+        }
+      });
+    }
+    this.slowZones = [];
     for (const sl of this.slashEffects) {
       this.scene.remove(sl.mesh);
       sl.mesh.geometry.dispose();
@@ -1706,6 +1744,109 @@ export class SceneManager {
     this.meteorWarnRing.visible = false;
     this.goldenSmashMesh.visible = false;
     this.parryGroup.visible = false;
+  }
+
+  public addMagmaMine(x: number, z: number, ownerIndex: 0 | 1, ttl = 7.0): void {
+    const owned = this.mines.filter((m) => m.ownerIndex === ownerIndex);
+    if (owned.length >= 3) {
+      const oldest = owned[0];
+      this.removeMineObject(oldest);
+      this.mines = this.mines.filter((m) => m !== oldest);
+    }
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.CircleGeometry(0.68, 20),
+      new THREE.MeshBasicMaterial({ color: 0x9a3412, transparent: true, opacity: 0.78, depthWrite: false }),
+    );
+    core.rotation.x = -Math.PI / 2;
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.64, 0.86, 24), outerMat);
+    ring.rotation.x = -Math.PI / 2;
+    group.add(core, ring);
+    group.position.set(x, 0.042, z);
+    this.scene.add(group);
+    this.mines.push({ group, outerMat, x, z, ownerIndex, ttl, phase: Math.random() * Math.PI * 2 });
+  }
+
+  private removeMineObject(m: MagmaMine): void {
+    this.scene.remove(m.group);
+    m.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+    });
+  }
+
+  public checkTriggerMagmaMine(x: number, z: number, victimIdx: 0 | 1): { x: number; z: number } | null {
+    for (let i = 0; i < this.mines.length; i++) {
+      const m = this.mines[i];
+      if (m.ownerIndex !== victimIdx && Math.hypot(x - m.x, z - m.z) <= 1.2) {
+        this.removeMineObject(m);
+        this.mines.splice(i, 1);
+        return { x: m.x, z: m.z };
+      }
+    }
+    return null;
+  }
+
+  public addSlowZone(x: number, z: number, ownerIndex: 0 | 1, ttl = 5.5): void {
+    for (let i = this.slowZones.length - 1; i >= 0; i--) {
+      if (this.slowZones[i].ownerIndex === ownerIndex) {
+        const old = this.slowZones[i];
+        this.scene.remove(old.group);
+        old.group.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            mesh.geometry.dispose();
+            (mesh.material as THREE.Material).dispose();
+          }
+        });
+        this.slowZones.splice(i, 1);
+      }
+    }
+    const radius = 2.2;
+    const group = new THREE.Group();
+    const discMat = new THREE.MeshBasicMaterial({
+      color: 0x6b21a8,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 32), discMat);
+    disc.rotation.x = -Math.PI / 2;
+    const inner = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.56, radius * 0.68, 6),
+      new THREE.MeshBasicMaterial({
+        color: 0xc084fc,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.004;
+    group.add(disc, inner);
+    group.position.set(x, 0.038, z);
+    this.scene.add(group);
+    this.slowZones.push({ group, inner, discMat, x, z, radius, ownerIndex, ttl });
+  }
+
+  public isPointInSlowZone(x: number, z: number, victimIdx: 0 | 1): boolean {
+    for (const sz of this.slowZones) {
+      if (sz.ownerIndex !== victimIdx && Math.hypot(x - sz.x, z - sz.z) <= sz.radius) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public isPointOnIce(x: number, z: number): boolean {
@@ -1858,6 +1999,35 @@ export class SceneManager {
         const ratio = l.ttl / l.maxTtl;
         (l.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * 0.75;
         l.mesh.scale.set(ratio, 1, ratio);
+      }
+    }
+    for (let i = this.mines.length - 1; i >= 0; i--) {
+      const m = this.mines[i];
+      m.ttl -= dt;
+      m.phase += dt * 7.5;
+      const pulse = 0.92 + Math.sin(m.phase) * 0.14;
+      m.group.scale.set(pulse, 1, pulse);
+      m.outerMat.opacity = (m.ttl < 1.0 ? m.ttl : 1.0) * (0.72 + Math.sin(m.phase) * 0.22);
+      if (m.ttl <= 0) {
+        this.removeMineObject(m);
+        this.mines.splice(i, 1);
+      }
+    }
+    for (let i = this.slowZones.length - 1; i >= 0; i--) {
+      const sz = this.slowZones[i];
+      sz.ttl -= dt;
+      sz.inner.rotation.z += dt * 0.85;
+      sz.discMat.opacity = (sz.ttl < 1.0 ? sz.ttl : 1.0) * 0.42;
+      if (sz.ttl <= 0) {
+        this.scene.remove(sz.group);
+        sz.group.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            mesh.geometry.dispose();
+            (mesh.material as THREE.Material).dispose();
+          }
+        });
+        this.slowZones.splice(i, 1);
       }
     }
   }
