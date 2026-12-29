@@ -28,11 +28,15 @@ import {
   ChipId,
   ChipRarity,
   ControlMode,
+  COURT_EVENTS,
+  CourtEventType,
+  CourtThemeId,
   DebuffType,
   EnergyPopItem,
   GameHUDState,
   HALF_L,
   HALF_W,
+  MatchStatsSummary,
   PARRY_EARLY_LATE_RADIUS,
   PARRY_PERFECT_RADIUS,
   PARRY_PERFECT_WINDOW_S,
@@ -43,11 +47,13 @@ import {
   Ruleset,
   ScreenMode,
   SwingSide,
+  SYNERGIES,
   TutorialHUDState,
   TutorialStepId,
   UltCinematicHUD,
   UltCinematicPhase,
   WALL_HALF_W,
+  getActiveSynergies,
   getMegaBombDuration,
   getMegaBombRallyInterval,
   getRacketScaleMultiplier,
@@ -55,6 +61,31 @@ import {
   getTripleBallCount,
   hasChip,
 } from './types';
+
+const RECORDS_STORAGE_KEY = 'overclock_tennis_records_v1';
+
+interface LocalRecords {
+  bestMaxRally: number;
+  bestMaxSpeedKmh: number;
+  bestEndlessScore: number;
+}
+
+interface PendingDelayedBall {
+  delay: number;
+  owner: PlayerIndex;
+  targetX: number;
+  targetZ: number;
+  duration: number;
+  arcHeight: number;
+  special: BallSpecialType;
+  tier: number;
+  isGhost: boolean;
+  gravityDrop: boolean;
+  isDecoy: boolean;
+  lowGravity: boolean;
+  windCurve: number;
+  burstRole: 'none' | 'shatter' | 'final';
+}
 
 const TUTORIAL_DONE_KEY = 'overclock_tennis_tutorial_done_v2';
 
@@ -110,6 +141,8 @@ interface FighterState {
   blinkCooldown: number;
   chronoUsedThisPoint: boolean;
   chronoTimer: number;
+  tripleBallUsedThisPoint: boolean;
+  iceRumbleCooldown: number;
   fovPunch: number;
   camZoomCur: number;
 }
@@ -210,11 +243,33 @@ export class GameController {
 
   private screen: ScreenMode = 'home';
   private onboardingCursor: 0 | 1 = 0;
-  private homeCursor: 0 | 1 | 2 = 0;
+  private homeCursor: 0 | 1 | 2 | 3 = 0;
   private playMode: PlayMode = '1p';
   private ruleset: Ruleset = 'classic';
   private targetScore = 5;
   private aiDifficulty: AiDifficulty = 'novice';
+  private courtTheme: CourtThemeId = 'neon';
+  private courtEvent: CourtEventType = 'none';
+  private courtWindDir: -1 | 0 | 1 = 0;
+  private matchPointEventDone = false;
+  private feverLevel: 0 | 1 | 2 = 0;
+  private feverBeatAccum = 0;
+  private lastSpeedKmh = 0;
+  private lastSpeedHot = false;
+  private lastSpeedSeq = 0;
+  private matchMaxRally = 0;
+  private matchMaxSpeedKmh = 0;
+  private matchParryCount: [number, number] = [0, 0];
+  private matchUltHits: [number, number] = [0, 0];
+  private matchSmashCount: [number, number] = [0, 0];
+  private matchStats: MatchStatsSummary | null = null;
+  private endlessLives = 3;
+  private endlessScore = 0;
+  private endlessRallies = 0;
+  private endlessWave = 1;
+  private endlessLastChipRally = 0;
+  private tripleBurst: { attacker: PlayerIndex; defender: PlayerIndex; missed: number; blocked: number; remaining: number } | null = null;
+  private pendingDelayedBalls: PendingDelayedBall[] = [];
   private paused = false;
   private pauseCursor = 0;
 
@@ -393,6 +448,8 @@ export class GameController {
       blinkCooldown: 0,
       chronoUsedThisPoint: false,
       chronoTimer: 0,
+      tripleBallUsedThisPoint: false,
+      iceRumbleCooldown: 0,
       fovPunch: 0,
       camZoomCur: 0,
     };
@@ -574,10 +631,61 @@ export class GameController {
     this.emitHud();
   }
 
+  private loadRecords(): LocalRecords {
+    try {
+      const raw = window.localStorage.getItem(RECORDS_STORAGE_KEY);
+      if (raw) {
+        const obj = JSON.parse(raw) as Partial<LocalRecords>;
+        return {
+          bestMaxRally: Number(obj.bestMaxRally ?? 0) || 0,
+          bestMaxSpeedKmh: Number(obj.bestMaxSpeedKmh ?? 0) || 0,
+          bestEndlessScore: Number(obj.bestEndlessScore ?? 0) || 0,
+        };
+      }
+    } catch {
+      // 忽略存储读取异常
+    }
+    return { bestMaxRally: 0, bestMaxSpeedKmh: 0, bestEndlessScore: 0 };
+  }
+
+  private saveRecords(rec: LocalRecords): void {
+    try {
+      window.localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(rec));
+    } catch {
+      // 忽略存储写入异常
+    }
+  }
+
+  private recordShotSpeed(shotDist: number, duration: number, bonusMul = 1.0): number {
+    const kmh = Math.round(Math.max(92, Math.min(338, (shotDist / Math.max(0.24, duration)) * 10.6 * bonusMul)));
+    this.lastSpeedKmh = kmh;
+    this.lastSpeedHot = kmh >= 200;
+    this.lastSpeedSeq++;
+    if (kmh > this.matchMaxSpeedKmh) this.matchMaxSpeedKmh = kmh;
+    return kmh;
+  }
+
+  private syncFeverFromRally(): void {
+    this.matchMaxRally = Math.max(this.matchMaxRally, this.rallyCount);
+    const nextLv: 0 | 1 | 2 = this.rallyCount >= 12 ? 2 : this.rallyCount >= 8 ? 1 : 0;
+    if (nextLv !== this.feverLevel) {
+      this.feverLevel = nextLv;
+      this.sceneMgr.setFeverLevel(nextLv);
+      if (nextLv === 1) {
+        this.showBanner('🔥 连拍狂热！场馆灯带与鼓点加速', '#f97316', 1.1);
+      } else if (nextLv === 2) {
+        this.showBanner('⚡ 终极超频！全场沸腾', '#facc15', 1.2);
+      }
+    }
+  }
+
   private addEnergy(p: FighterState, amount: number, reason: string): void {
     if (amount <= 0) return;
     if (hasChip(p.chips, 'turbo_charge')) {
       amount = Math.round(amount * 1.6);
+    }
+    if (getActiveSynergies(p.chips).includes('infinite_ult')) {
+      amount = Math.round(amount * 1.2);
     }
     const prev = p.energy;
     p.energy = Math.min(100, p.energy + amount);
@@ -629,6 +737,15 @@ export class GameController {
     this.clearUltCinematic();
     this.exitTutorialState();
     this.playMode = playMode;
+    if (playMode === '2p' && this.ruleset === 'endless') {
+      this.ruleset = 'classic';
+      this.targetScore = 5;
+    }
+    this.courtEvent = 'none';
+    this.courtWindDir = 0;
+    this.sceneMgr.setCourtEventVisual('none', 0);
+    this.sceneMgr.setFeverLevel(0);
+    this.feverLevel = 0;
     this.screen = 'ready';
     this.paused = false;
     this.pauseCursor = 0;
@@ -644,11 +761,31 @@ export class GameController {
     this.emitHud();
   }
 
+  public enterEndless(): void {
+    this.ruleset = 'endless';
+    this.targetScore = 999;
+    this.enterReady('1p');
+  }
+
+  public setCourtTheme(theme: CourtThemeId): void {
+    this.audio.unlock();
+    this.audio.playUiSelect();
+    this.courtTheme = theme;
+    this.sceneMgr.setCourtTheme(theme);
+    this.emitHud();
+  }
+
   public setRuleset(ruleset: Ruleset): void {
     this.audio.unlock();
     this.audio.playUiSelect();
     this.ruleset = ruleset;
-    this.targetScore = ruleset === 'classic' ? 5 : 15;
+    if (ruleset === 'endless') {
+      this.playMode = '1p';
+      this.players[1].ready = true;
+      this.targetScore = 999;
+    } else {
+      this.targetScore = ruleset === 'classic' ? 5 : 15;
+    }
     this.emitHud();
   }
 
@@ -775,18 +912,27 @@ export class GameController {
     this.emitHud();
   }
 
-  // 海克斯单选不重复：已拥有直接跳过，按稀有度播报提示
+  // 海克斯单选不重复：已拥有直接跳过，按稀有度播报提示；凑齐组合羁绊额外触发特效
   public pickChip(idx: PlayerIndex, chipId: ChipId): void {
     if (this.screen !== 'chip_select') return;
     if (this.chipPicked[idx] !== null) return;
     if (this.players[idx].chips.includes(chipId)) return;
     this.audio.playUiSelect();
+    const beforeSyn = getActiveSynergies(this.players[idx].chips);
     this.chipPicked[idx] = chipId;
     this.players[idx].chips.push(chipId);
+    const afterSyn = getActiveSynergies(this.players[idx].chips);
+    const unlocked = afterSyn.find((s) => !beforeSyn.includes(s));
     this.syncChipVisuals();
     const spec = CHIPS[chipId];
     const rMeta = CHIP_RARITY_META[spec.rarity];
-    this.showBanner(`P${idx + 1} 获得【${rMeta.label}】${spec.name}`, spec.color, 1.4);
+    if (unlocked) {
+      const syn = SYNERGIES[unlocked];
+      this.audio.playSynergyUnlock();
+      this.showBanner(`✦ 羁绊激活：【${syn.name}】${syn.desc}`, syn.color, 2.2);
+    } else {
+      this.showBanner(`P${idx + 1} 获得【${rMeta.label}】${spec.name}`, spec.color, 1.4);
+    }
     this.checkFinishChipSelect();
     this.emitHud();
   }
@@ -882,8 +1028,30 @@ export class GameController {
     this.winnerIndex = null;
     this.totalPointsScored = 0;
     this.lastChipPoint = 0;
-    this.chipRerollsLeft = this.targetScore >= 30 ? [5, 5] : [3, 3];
+    this.chipRerollsLeft = this.ruleset === 'endless' ? [4, 4] : this.targetScore >= 30 ? [5, 5] : [3, 3];
     this.chipComebackTier = [0, 0];
+    this.courtEvent = 'none';
+    this.courtWindDir = 0;
+    this.matchPointEventDone = false;
+    this.feverLevel = 0;
+    this.feverBeatAccum = 0;
+    this.lastSpeedKmh = 0;
+    this.lastSpeedHot = false;
+    this.matchMaxRally = 0;
+    this.matchMaxSpeedKmh = 0;
+    this.matchParryCount = [0, 0];
+    this.matchUltHits = [0, 0];
+    this.matchSmashCount = [0, 0];
+    this.matchStats = null;
+    this.endlessLives = 3;
+    this.endlessScore = 0;
+    this.endlessRallies = 0;
+    this.endlessWave = 1;
+    this.endlessLastChipRally = 0;
+    this.tripleBurst = null;
+    this.pendingDelayedBalls = [];
+    this.sceneMgr.setCourtEventVisual('none', 0);
+    this.sceneMgr.setFeverLevel(0);
     this.serverIndex = 0;
     this.callout = null;
     this.ai.reset();
@@ -919,8 +1087,17 @@ export class GameController {
     }
 
     this.prepareNextPoint();
-    this.showBanner('比赛开始！按扳机或 A 键发球', '#00d4ff', 1.8);
-    this.sceneMgr.updateScoreboard(0, 0, 0, this.ruleset === 'classic' ? '经典竞技' : '超频乱斗');
+    this.showBanner(
+      this.ruleset === 'endless' ? '无尽生存开始！3 条命挑战极限拍数' : '比赛开始！按扳机或 A 键发球',
+      '#00d4ff',
+      1.8,
+    );
+    this.sceneMgr.updateScoreboard(
+      0,
+      0,
+      0,
+      this.ruleset === 'classic' ? '经典竞技' : this.ruleset === 'endless' ? '无尽生存' : '超频乱斗',
+    );
     this.emitHud();
   }
 
@@ -971,6 +1148,9 @@ export class GameController {
     this.clearBalls();
     this.sceneMgr.clearRoundDecals();
     this.rallyCount = 0;
+    this.feverLevel = 0;
+    this.feverBeatAccum = 0;
+    this.sceneMgr.setFeverLevel(0);
     this.goldenZone = null;
     this.clearUltCinematic();
     this.alertDefenderIndex = null;
@@ -979,6 +1159,34 @@ export class GameController {
     this.waitingForServe = true;
     this.serveBounceTime = 0;
     this.serveToss = null;
+
+    // 乱斗模式随机超频事件：15 局第 7 分、30 局第 10/20 分、以及赛点自动触发黄金双倍球
+    this.courtEvent = 'none';
+    this.courtWindDir = 0;
+    if (this.ruleset === 'chaos' && !this.tutorialActive) {
+      const isMilestone =
+        (this.targetScore === 15 && this.totalPointsScored === 7) ||
+        (this.targetScore === 30 && (this.totalPointsScored === 10 || this.totalPointsScored === 20));
+      const isMatchPoint =
+        !this.matchPointEventDone &&
+        (this.players[0].score === this.targetScore - 1 || this.players[1].score === this.targetScore - 1);
+      if (isMatchPoint) {
+        this.matchPointEventDone = true;
+        this.courtEvent = 'double_point';
+      } else if (isMilestone) {
+        const pool: Array<Exclude<CourtEventType, 'none'>> = ['double_point', 'crosswind', 'low_gravity'];
+        this.courtEvent = pool[Math.floor(Math.random() * pool.length)];
+        if (this.courtEvent === 'crosswind') {
+          this.courtWindDir = Math.random() < 0.5 ? -1 : 1;
+        }
+      }
+      if (this.courtEvent !== 'none') {
+        const evSpec = COURT_EVENTS[this.courtEvent];
+        this.audio.playCourtEvent();
+        this.showBanner(`⚡ 超频事件：【${evSpec.name}】${evSpec.desc}`, evSpec.color, 2.1);
+      }
+    }
+    this.sceneMgr.setCourtEventVisual(this.courtEvent, this.courtWindDir);
 
     for (const p of this.players) {
       p.x = p.idx === this.serverIndex ? 0.8 : 0;
@@ -1002,6 +1210,8 @@ export class GameController {
       p.blinkCooldown = 0;
       p.chronoUsedThisPoint = false;
       p.chronoTimer = 0;
+      p.tripleBallUsedThisPoint = false;
+      p.iceRumbleCooldown = 0;
       p.statusTag = '';
       p.rig.setFpvBodyHidden(false);
       p.rig.root.position.set(p.x, 0, p.z);
@@ -1030,6 +1240,8 @@ export class GameController {
       b.dispose(this.sceneMgr.scene);
     }
     this.balls = [];
+    this.tripleBurst = null;
+    this.pendingDelayedBalls = [];
   }
 
   private showBanner(text: string, color: string, duration = 1.3): void {
@@ -1376,18 +1588,19 @@ export class GameController {
 
     if (this.screen === 'home') {
       if (p1.dpadLeft || p2.dpadLeft) {
-        this.homeCursor = ((this.homeCursor + 2) % 3) as 0 | 1 | 2;
+        this.homeCursor = ((this.homeCursor + 3) % 4) as 0 | 1 | 2 | 3;
         this.audio.unlock();
         this.audio.playUiSelect();
         this.emitHud();
       } else if (p1.dpadRight || p2.dpadRight) {
-        this.homeCursor = ((this.homeCursor + 1) % 3) as 0 | 1 | 2;
+        this.homeCursor = ((this.homeCursor + 1) % 4) as 0 | 1 | 2 | 3;
         this.audio.unlock();
         this.audio.playUiSelect();
         this.emitHud();
       } else if (p1.buttonAPressed || p2.buttonAPressed) {
         if (this.homeCursor === 0) this.enterReady('1p');
         else if (this.homeCursor === 1) this.enterReady('2p');
+        else if (this.homeCursor === 2) this.enterEndless();
         else this.startTutorial();
       }
       return;
@@ -1591,8 +1804,14 @@ export class GameController {
     if (!ball) return;
 
     const hasEcho = hasChip(hitter.chips, 'ult_echo');
-    hitter.energy = hasEcho ? 35 : 0;
+    const hasInfUlt = getActiveSynergies(hitter.chips).includes('infinite_ult');
+    hitter.energy = Math.min(100, (hasEcho ? 35 : 0) + (hasInfUlt ? 20 : 0));
+    this.matchUltHits[hitter.idx]++;
+    if (hasInfUlt) {
+      this.triggerCallout('无限对波!', '大招释放返还额外能量 · 火力不停!', '#f9a8d4', 'rgba(157, 23, 77, 0.94)', 0.95);
+    }
     const ultDurMul = hasEcho ? 0.82 : 1.0;
+    this.recordShotSpeed(16.5, 0.72 * ultDurMul, 1.32);
     const targetX = Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, hitter.aimX));
     const oppSign = hitter.idx === 0 ? -1 : 1;
     const targetZ = Math.max(
@@ -1676,10 +1895,11 @@ export class GameController {
       eta = dist / speed;
     }
 
-    // 极窄精确反制窗口：携带「弹反大师」时窗口直接放宽一倍
+    // 极窄精确反制窗口：携带「弹反大师」翻倍，凑齐「打铁之神」羁绊更宽
     const isParryMaster = hasChip(defender.chips, 'parry_master');
-    const perfectWin = isParryMaster ? 0.32 : PARRY_PERFECT_WINDOW_S;
-    const perfectR = isParryMaster ? 1.95 : PARRY_PERFECT_RADIUS;
+    const hasIronParry = getActiveSynergies(defender.chips).includes('iron_parry');
+    const perfectWin = hasIronParry ? 0.38 : isParryMaster ? 0.32 : PARRY_PERFECT_WINDOW_S;
+    const perfectR = hasIronParry ? 2.25 : isParryMaster ? 1.95 : PARRY_PERFECT_RADIUS;
     const inPerfect =
       dist <= perfectR ||
       (eta <= perfectWin && dist <= perfectR + 0.45 && ball.position.y <= 3.1);
@@ -1701,7 +1921,17 @@ export class GameController {
     defender.parryWhiffTimer = 0;
 
     const isParryMaster = hasChip(defender.chips, 'parry_master');
-    this.addEnergy(defender, isParryMaster ? 60 : 30, isParryMaster ? '弹反大师' : '极限反制');
+    const hasIronParry = getActiveSynergies(defender.chips).includes('iron_parry');
+    this.matchParryCount[defender.idx]++;
+    if (this.ruleset === 'endless' && defender.idx === 0) {
+      this.endlessScore += 200;
+    }
+    if (hasIronParry) {
+      defender.energy = 100;
+      this.triggerCallout('打铁之神!', '极限弹反瞬间满能 · 超高速反杀!', '#fef08a', 'rgba(161, 98, 7, 0.96)', 1.2);
+    } else {
+      this.addEnergy(defender, isParryMaster ? 60 : 30, isParryMaster ? '弹反大师' : '极限反制');
+    }
     if (hasChip(defender.chips, 'energy_siphon') && attacker.energy > 0) {
       const stolen = Math.min(15, Math.round(attacker.energy));
       attacker.energy = Math.max(0, attacker.energy - stolen);
@@ -1711,7 +1941,7 @@ export class GameController {
     this.hitstopTimer = 0.14;
     this.shakeAmp = 0.46;
     this.audio.playParrySuccess();
-    this.rumble.trigger(defender.lastInput.gamepadIndex, 'blockImpact', 1.0);
+    this.rumble.trigger(defender.lastInput.gamepadIndex, 'parryResonance', 1.0);
     this.rumble.trigger(attacker.lastInput.gamepadIndex, 'heavySmash', 0.85);
     this.sceneMgr.spawnParryFlash(impactPos, accentHex);
     this.sceneMgr.spawnSwingSlash(impactPos, facingSign, side, 0xfacc15, 1.55);
@@ -1721,14 +1951,18 @@ export class GameController {
     this.alertDefenderIndex = null;
     this.parryAlertProgress = 0;
 
-    if (ball.special === 'ice_ult') {
+    if (!hasIronParry && ball.special === 'ice_ult') {
       this.audio.playIceShatter();
       this.triggerCallout('极限反制!', '精准击碎冰川必杀 · 反杀高速球 · +30 能量', '#fef08a', 'rgba(14, 116, 144, 0.94)', 1.15);
-    } else if (ball.special === 'meteor_ult') {
+    } else if (!hasIronParry && ball.special === 'meteor_ult') {
       this.triggerCallout('极限反制!', '极窄窗口弹反陨石重炮 · 反杀绝杀球 · +30 能量', '#fef08a', 'rgba(194, 65, 12, 0.94)', 1.15);
-    } else {
+    } else if (!hasIronParry) {
       this.audio.playLaserBounce();
       this.triggerCallout('极限反制!', '精确折射轨道激光 · 反杀光速球 · +30 能量', '#fef08a', 'rgba(3, 105, 161, 0.94)', 1.15);
+    } else if (ball.special === 'ice_ult') {
+      this.audio.playIceShatter();
+    } else if (ball.special === 'laser_ult') {
+      this.audio.playLaserBounce();
     }
     this.showBanner(`⚡ P${defender.idx + 1} 极限时机反制必杀！`, '#facc15', 1.3);
 
@@ -1739,11 +1973,14 @@ export class GameController {
       oppSign === -1 ? -AIM_MAX_Z : AIM_MIN_Z,
       Math.min(oppSign === -1 ? -AIM_MIN_Z : AIM_MAX_Z, defender.aimZ),
     );
+    const counterDur = hasIronParry ? 0.34 : isParryMaster ? 0.38 : 0.46;
+    const cDist = Math.hypot(targetX - impactPos.x, targetZ - impactPos.z);
+    this.recordShotSpeed(cDist, counterDur, 1.36);
     ball.launchArc({
       start: impactPos,
       targetX,
       targetZ,
-      duration: isParryMaster ? 0.38 : 0.46,
+      duration: counterDur,
       arcHeight: 1.15,
       lastHitter: defender.idx,
       special: 'golden_smash',
@@ -1751,6 +1988,7 @@ export class GameController {
       fromOverload: true,
     });
     this.rallyCount++;
+    this.syncFeverFromRally();
   }
 
   // 未精确接中必杀（偏早/偏晚接球或直吃必杀）：触发冰冻 / 灼烧 / 感电负面效果 + 震动与视觉反馈
@@ -2573,19 +2811,31 @@ export class GameController {
       p.ultArmedTimer = Math.max(0, p.ultArmedTimer - dt);
       p.blinkCooldown = Math.max(0, p.blinkCooldown - dt);
 
-      // 熔岩地雷踩踏检测
+      // 熔岩地雷踩踏检测（凑齐「冰火碰碰车」羁绊：弹飞更狠并附加冰面打滑）
       const mineHit = this.sceneMgr.checkTriggerMagmaMine(p.x, p.z, p.idx);
       if (mineHit) {
+        const ownerIdx: PlayerIndex = p.idx === 0 ? 1 : 0;
+        const hasIceFire = getActiveSynergies(this.players[ownerIdx].chips).includes('ice_fire');
         const pushSign = p.idx === 0 ? 1 : -1;
-        p.z = Math.max(-(HALF_L + 0.9), Math.min(HALF_L + 0.9, p.z + pushSign * 1.4));
-        p.burnTimer = Math.max(p.burnTimer, 1.5);
-        p.rig.triggerHitFlash(0xf97316, 0.12);
+        p.z = Math.max(-(HALF_L + 0.9), Math.min(HALF_L + 0.9, p.z + pushSign * (hasIceFire ? 2.45 : 1.4)));
+        p.vx += (Math.random() < 0.5 ? -1 : 1) * (hasIceFire ? 7.5 : 0);
+        p.burnTimer = Math.max(p.burnTimer, hasIceFire ? 2.1 : 1.5);
+        p.rig.triggerHitFlash(hasIceFire ? 0x38bdf8 : 0xf97316, 0.14);
         this.audio.playMeteorImpact();
-        this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', 0.9);
-        this.sceneMgr.spawnShockwave(new THREE.Vector3(mineHit.x, 0.35, mineHit.z), 0xf97316, 2.8, true);
-        this.sceneMgr.spawnBurst(new THREE.Vector3(mineHit.x, 0.5, mineHit.z), 0xf97316, 18, 6.5);
-        if (!(this.playMode === '1p' && p.idx === 1)) {
-          this.showBanner('💥 踩中熔岩地雷！炸退又减速', '#ea580c', 1.1);
+        this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', hasIceFire ? 1.0 : 0.9);
+        this.sceneMgr.spawnShockwave(new THREE.Vector3(mineHit.x, 0.35, mineHit.z), 0xf97316, hasIceFire ? 3.4 : 2.8, true);
+        if (hasIceFire) {
+          this.sceneMgr.addIceZone(p.x, p.z, 2.5, ownerIdx, 4.5, false);
+          this.sceneMgr.spawnShockwave(new THREE.Vector3(mineHit.x, 0.38, mineHit.z), 0x38bdf8, 2.6, false);
+          this.sceneMgr.spawnBurst(new THREE.Vector3(mineHit.x, 0.5, mineHit.z), 0x7dd3fc, 16, 7.0);
+          if (!(this.playMode === '1p' && p.idx === 1)) {
+            this.triggerCallout('冰火碰碰车!', '地雷爆飞 + 冰面失衡打滑!', '#fed7aa', 'rgba(194, 65, 12, 0.95)', 1.1);
+          }
+        } else {
+          this.sceneMgr.spawnBurst(new THREE.Vector3(mineHit.x, 0.5, mineHit.z), 0xf97316, 18, 6.5);
+          if (!(this.playMode === '1p' && p.idx === 1)) {
+            this.showBanner('💥 踩中熔岩地雷！炸退又减速', '#ea580c', 1.1);
+          }
         }
       }
 
@@ -2732,8 +2982,15 @@ export class GameController {
       p.vx += (targetVx - p.vx) * Math.min(1, dt * accel);
       p.vz += (targetVz - p.vz) * Math.min(1, dt * accel);
 
-      if (onIce && Math.hypot(p.vx, p.vz) > 1.8 && Math.random() < 0.35) {
-        this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 0.12, p.z), 0xbae6fd, 1, 2.2, 0.65);
+      p.iceRumbleCooldown = Math.max(0, p.iceRumbleCooldown - dt);
+      if (onIce && Math.hypot(p.vx, p.vz) > 1.8) {
+        if (Math.random() < 0.35) {
+          this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 0.12, p.z), 0xbae6fd, 1, 2.2, 0.65);
+        }
+        if (p.iceRumbleCooldown <= 0 && !isAi) {
+          p.iceRumbleCooldown = 0.24;
+          this.rumble.trigger(p.lastInput.gamepadIndex, 'iceSlide', 0.85);
+        }
       }
 
       p.x += p.vx * dt;
@@ -2834,10 +3091,49 @@ export class GameController {
       );
     }
 
-    // 2. 待发球节奏轻弹 / 发球抛打动作 / 正常网球物理更新
+    // 2. 待发球节奏轻弹 / 发球抛打动作 / 正常网球物理更新 + 连环三连发队列 + 狂热鼓点
     if (this.waitingForServe) {
       this.updateServeState(dt);
     } else {
+      if (this.pendingDelayedBalls.length > 0 && !this.ultCinematic?.active) {
+        for (let i = this.pendingDelayedBalls.length - 1; i >= 0; i--) {
+          const item = this.pendingDelayedBalls[i];
+          item.delay -= dt;
+          if (item.delay <= 0) {
+            this.pendingDelayedBalls.splice(i, 1);
+            const owner = this.players[item.owner];
+            const extra = this.spawnBall();
+            const origin = new THREE.Vector3(owner.x, 1.35, owner.z + (owner.idx === 0 ? -0.6 : 0.6));
+            extra.launchArc({
+              start: origin,
+              targetX: item.targetX,
+              targetZ: item.targetZ,
+              duration: item.duration,
+              arcHeight: item.arcHeight,
+              lastHitter: item.owner,
+              special: item.special,
+              tier: item.tier,
+              isGhost: item.isGhost,
+              gravityDrop: item.gravityDrop,
+              isDecoy: item.isDecoy,
+              lowGravity: item.lowGravity,
+              windCurve: item.windCurve,
+              burstRole: item.burstRole,
+            });
+            this.audio.playHit(0.82, item.tier, false);
+            this.sceneMgr.spawnBurst(origin, item.isDecoy ? 0xd946ef : 0xc084fc, 10, 5.2, 0.9);
+          }
+        }
+      }
+      const lv = this.feverLevel;
+      if (lv > 0 && !this.ultCinematic?.active) {
+        this.feverBeatAccum += dt;
+        const interval = lv >= 2 ? 0.3 : 0.42;
+        if (this.feverBeatAccum >= interval) {
+          this.feverBeatAccum -= interval;
+          this.audio.playFeverBeat(lv >= 2 ? 2 : 1);
+        }
+      }
       this.updateBalls(dt);
     }
 
@@ -3072,6 +3368,54 @@ export class GameController {
       p.chronoTimer = 0;
     }
 
+    // 规则 A：连环三连发前 2 颗（shatter）接中当场击碎回能，不让场上出现多球混战
+    if (
+      candidate.burstRole === 'shatter' &&
+      this.tripleBurst &&
+      p.idx === this.tripleBurst.defender
+    ) {
+      candidate.active = false;
+      candidate.mesh.visible = false;
+      this.tripleBurst.blocked++;
+      this.tripleBurst.remaining--;
+      this.rallyCount++;
+      this.syncFeverFromRally();
+      if (this.ruleset === 'endless' && p.idx === 0) {
+        this.endlessRallies++;
+        this.endlessWave = 1 + Math.floor(this.endlessRallies / 5);
+        this.endlessScore += 30 + this.endlessWave * 10;
+      }
+      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.24);
+      this.sceneMgr.spawnSwingSlash(candidate.position, facingSign, side, 0xe879f9, 1.25 * racketScale);
+      this.sceneMgr.spawnShockwave(candidate.position, 0xd946ef, 2.2);
+      this.sceneMgr.spawnBurst(candidate.position, 0xf0abfc, 16, 6.2, 1.0);
+      this.audio.playHit(0.78, 1, false);
+      this.rumble.trigger(p.lastInput.gamepadIndex, 'lightTap', 0.85);
+      this.addEnergy(p, 12, '击碎连发');
+      if (!(this.playMode === '1p' && p.idx === 1)) {
+        this.triggerCallout(
+          `击碎连发 (${this.tripleBurst.blocked}/2)!`,
+          '挡下 2 颗即可守住 · +12 能量',
+          '#f5d0fe',
+          'rgba(134, 25, 143, 0.92)',
+          0.78,
+        );
+      }
+      return;
+    }
+    if (
+      candidate.burstRole === 'final' &&
+      this.tripleBurst &&
+      p.idx === this.tripleBurst.defender
+    ) {
+      candidate.burstRole = 'none';
+      this.tripleBurst = null;
+    }
+
+    // 极限救球：低平二弹球或贴边捞球触发爆评
+    const hitDistFromPlayer = Math.hypot(candidate.position.x - p.x, candidate.position.z - p.z);
+    const isClutchSave = !this.waitingForServe && candidate.postBounce && (candidate.position.y < 0.88 || hitDistFromPlayer >= sr * 0.78);
+
     // 磁吸小步吸附贴近球（体感模式强磁吸 + X/Z 双轴贴球 + 脚下轻量踏步光环）
     if (p.controlMode === 'motion') {
       p.x += (candidate.position.x - p.x) * 0.52;
@@ -3093,14 +3437,26 @@ export class GameController {
 
     // 5. 正常击球：LT 青蓝高弧切削 / RT 橙红低平暴扣，严格按 2D 光标落点出球
     this.rallyCount++;
+    this.syncFeverFromRally();
+    const isSlice = side === 'left';
+    if (!isSlice && depth >= 0.8) {
+      this.matchSmashCount[p.idx]++;
+    }
+    if (this.ruleset === 'endless' && p.idx === 0) {
+      this.endlessRallies++;
+      this.endlessWave = 1 + Math.floor(this.endlessRallies / 5);
+      this.endlessScore += Math.round((25 + this.endlessWave * 10) * (depth >= 0.8 ? 1.4 : 1.0));
+    }
     const tier = this.getRallyTier();
     const pct = Math.round(Math.max(0, Math.min(1, depth)) * 100);
     const oppSign = p.idx === 0 ? -1 : 1;
-    const isSlice = side === 'left';
 
     const hasOverload = hasChip(p.chips, 'trigger_overload');
     let special: BallSpecialType = 'normal';
     let speedFactor = isSlice ? 0.94 + tier * 0.06 : 1.1 + tier * 0.08 + depth * 0.36;
+    if (this.ruleset === 'endless' && p.idx === 1) {
+      speedFactor *= 1 + Math.min(0.45, (this.endlessWave - 1) * 0.055);
+    }
     let curveX = 0;
 
     const hitGolden =
@@ -3174,25 +3530,76 @@ export class GameController {
 
     const startPos = candidate.position.clone();
     const targetX = Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, p.aimX));
-    const targetZ = Math.max(
+    let targetZ = Math.max(
       oppSign === -1 ? -AIM_MAX_Z : AIM_MIN_Z,
       Math.min(oppSign === -1 ? -AIM_MIN_Z : AIM_MAX_Z, p.aimZ),
     );
+    // 体感挥拍力度分档：轻抖手腕放网前短球 / 抡圆大甩轰底线重炮
+    let motionDropShot = false;
+    if (fromMotion && !isSlice) {
+      if (depth < 0.62) {
+        motionDropShot = true;
+        targetZ = oppSign * 3.85;
+        this.triggerCallout('体感轻吊网前!', '轻抖手腕 · 短球偷袭', '#bae6fd', 'rgba(14, 116, 144, 0.9)', 0.75);
+      } else if (depth >= 0.8) {
+        targetZ = oppSign * 8.6;
+        if (this.playMode === '1p' && p.idx === 0) {
+          this.triggerCallout('体感底线暴扣!', '全力猛挥 · 重炮轰底线', '#fff7ed', 'rgba(234, 88, 12, 0.92)', 0.82);
+        }
+      }
+    }
+    if (isClutchSave && !motionDropShot && !(this.playMode === '1p' && p.idx === 1)) {
+      this.triggerCallout('极限救球!', '贴地捞回险球！', '#fef08a', 'rgba(21, 128, 61, 0.92)', 0.72);
+    }
+
     // 根据光标实际飞行距离动态微调飞行时间与弧顶高度，让网前短球更灵巧、底线深球更舒展
     const shotDist = Math.hypot(targetX - startPos.x, targetZ - startPos.z);
     const distRatio = Math.max(0.68, Math.min(1.18, shotDist / 14.2));
-    const baseDuration = (0.94 * distRatio) / speedFactor;
-    const arcHeight = isSlice ? 2.15 + distRatio * 0.45 : 1.02 + distRatio * 0.22;
+    const isLowGravity = this.courtEvent === 'low_gravity';
+    const windCurve = this.courtEvent === 'crosswind' ? this.courtWindDir * 1.9 : 0;
+    const baseDuration = ((0.94 * distRatio) / speedFactor) * (motionDropShot ? 1.08 : 1.0) * (isLowGravity ? 1.24 : 1.0);
+    const arcHeight = (motionDropShot ? 1.65 : isSlice ? 2.15 + distRatio * 0.45 : 1.02 + distRatio * 0.22) * (isLowGravity ? 1.65 : 1.0);
 
-    const plantMine = !isSlice && depth >= 0.8 && hasChip(p.chips, 'magma_mine');
+    // 规则 A 连环三连发：每分限 1 次，触发时先发出第 1 颗 shatter，再间隔 0.55s / 1.10s 连射第 2、3 颗
+    const desiredBalls = getTripleBallCount(p.chips);
+    const triggerTripleBurst =
+      !isSlice &&
+      desiredBalls > 1 &&
+      depth >= 0.8 &&
+      !p.tripleBallUsedThisPoint &&
+      !this.tripleBurst;
+
+    // 无尽生存模式：第 2 波起 AI 随机混入冰面、炸弹、地雷，每 8 拍放一次真实大招供玩家弹反刷分
+    let endlessIceSlice = false;
+    let endlessMine = false;
+    let endlessBomb = false;
+    if (this.ruleset === 'endless' && p.idx === 1) {
+      if (this.endlessRallies > 0 && this.endlessRallies % 8 === 0 && !this.ultCinematic?.active) {
+        const chars: CharacterId[] = ['penguin', 'lion', 'mecha'];
+        p.charId = chars[Math.floor(Math.random() * chars.length)];
+        this.fireUltimateBall(p, opp);
+        this.showBanner('无尽挑战：大招来袭！卡准金圈弹反 +200 分', '#facc15', 1.4);
+        return;
+      }
+      if (this.endlessWave >= 2) {
+        const roll = Math.random();
+        if (roll < 0.25) endlessIceSlice = true;
+        else if (roll < 0.43) endlessMine = true;
+        else if (roll < 0.61) endlessBomb = true;
+      }
+    }
+
+    const finalSpecial: BallSpecialType = endlessIceSlice ? 'ice_slice' : special;
+    const plantMine = (!isSlice && depth >= 0.8 && hasChip(p.chips, 'magma_mine')) || endlessMine;
+    const launchDur = Math.max(0.32, baseDuration * (triggerTripleBurst ? 1.05 : 1.0));
     candidate.launchArc({
       start: startPos,
       targetX,
       targetZ,
-      duration: Math.max(0.32, baseDuration),
+      duration: launchDur,
       arcHeight,
       lastHitter: p.idx,
-      special,
+      special: finalSpecial,
       tier,
       curveX,
       fromOverload: triggerOverload,
@@ -3200,8 +3607,16 @@ export class GameController {
       ricochetWall: hasChip(p.chips, 'wall_ricochet'),
       gravityDrop: hasChip(p.chips, 'gravity_drop'),
       plantMine,
+      lowGravity: isLowGravity,
+      windCurve,
+      burstRole: triggerTripleBurst ? 'shatter' : 'none',
     });
     candidate.frostBig = isSlice && p.charId === 'penguin' && hasChip(p.chips, 'all_frost');
+    this.recordShotSpeed(shotDist, launchDur, triggerOverload ? 1.15 : 1.0);
+    if (endlessBomb) {
+      candidate.setBomb(true, 4.0);
+      this.showBanner('无尽炸弹来袭！快顶回对面', '#ef4444', 1.0);
+    }
 
     // 重力泥潭：连续打满 3 拍在对手脚下铺减速圈
     if (this.ruleset === 'chaos' && hasChip(p.chips, 'slow_zone') && this.rallyCount >= 3 && this.rallyCount % 3 === 0) {
@@ -3232,32 +3647,76 @@ export class GameController {
         special: 'normal',
         tier: 0,
         isDecoy: true,
+        lowGravity: isLowGravity,
+        windCurve,
       });
     }
 
-    // 多球齐发：重扣直接分裂为 3 颗真球
-    const desiredBalls = getTripleBallCount(p.chips);
-    const realBallCount = this.balls.filter((b) => b.active && !b.isDecoy).length;
-    if (!isSlice && desiredBalls > 1 && depth >= 0.8 && realBallCount < desiredBalls) {
-      const extraCount = desiredBalls - realBallCount;
-      for (let k = 0; k < extraCount; k++) {
-        const spread = ((k + 1) / (extraCount + 1) - 0.5) * 5.2;
-        const offset = spread === 0 ? (k % 2 === 0 ? -2.2 : 2.2) : spread * 1.4;
-        const extra = this.spawnBall();
-        extra.launchArc({
-          start: startPos.clone(),
-          targetX: Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, targetX + offset)),
+    // 规则 A：触发连环三连发（每分限 1 次，前 2 颗击碎回能，第 3 颗正常对拉，允许漏 1 颗、漏满 2 颗丢分）
+    if (triggerTripleBurst) {
+      p.tripleBallUsedThisPoint = true;
+      this.tripleBurst = { attacker: p.idx, defender: opp.idx, missed: 0, blocked: 0, remaining: 3 };
+      const hasBulletHell = getActiveSynergies(p.chips).includes('bullet_hell');
+      const dir = targetX >= 0 ? -1 : 1;
+      const tx2 = Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, targetX + dir * 2.35));
+      const tx3 = Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, targetX - dir * 1.95));
+      const burstDur = Math.max(0.42, baseDuration * 1.05);
+      this.pendingDelayedBalls.push(
+        {
+          delay: 0.55,
+          owner: p.idx,
+          targetX: tx2,
           targetZ,
-          duration: Math.max(0.36, baseDuration * (0.94 + (k % 3) * 0.06)),
-          arcHeight: arcHeight + 0.32 + (k % 2) * 0.18,
-          lastHitter: p.idx,
-          special,
+          duration: burstDur,
+          arcHeight: arcHeight + 0.22,
+          special: finalSpecial,
           tier,
           isGhost: hasChip(p.chips, 'ghost_ball'),
           gravityDrop: hasChip(p.chips, 'gravity_drop'),
+          isDecoy: false,
+          lowGravity: isLowGravity,
+          windCurve,
+          burstRole: 'shatter',
+        },
+        {
+          delay: 1.1,
+          owner: p.idx,
+          targetX: tx3,
+          targetZ,
+          duration: burstDur,
+          arcHeight: arcHeight + 0.32,
+          special: finalSpecial,
+          tier,
+          isGhost: hasChip(p.chips, 'ghost_ball') || hasBulletHell,
+          gravityDrop: hasChip(p.chips, 'gravity_drop'),
+          isDecoy: false,
+          lowGravity: isLowGravity,
+          windCurve,
+          burstRole: 'final',
+        },
+      );
+      if (hasBulletHell) {
+        const decoyX = -Math.sign(tx2 || 1) * Math.min(AIM_MAX_X, Math.max(2.6, Math.abs(tx2)));
+        this.pendingDelayedBalls.push({
+          delay: 0.55,
+          owner: p.idx,
+          targetX: decoyX,
+          targetZ,
+          duration: burstDur * 1.02,
+          arcHeight: arcHeight + 0.36,
+          special: 'normal',
+          tier: 0,
+          isGhost: false,
+          gravityDrop: false,
+          isDecoy: true,
+          lowGravity: isLowGravity,
+          windCurve,
+          burstRole: 'none',
         });
+        this.triggerCallout('弹幕地狱!', '连环三连发 + 假分身 + 第 3 球隐身!', '#f0abfc', 'rgba(134, 25, 143, 0.94)', 1.05);
+      } else {
+        this.showBanner('连环三连发！（挡 2 颗即守住，漏 2 颗丢分）', '#c084fc', 1.1);
       }
-      this.showBanner(`${desiredBalls} 球齐发！`, '#c084fc', 0.9);
     }
 
     p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.26);
@@ -3279,10 +3738,10 @@ export class GameController {
     }
 
     this.audio.playHit(depth, tier, isSlice);
-    if (!isSlice && depth >= 0.8) {
+    if (!isSlice && (motionDropShot ? false : depth >= 0.8)) {
       this.rumble.trigger(p.lastInput.gamepadIndex, 'heavySmash', 0.95);
     } else {
-      this.rumble.trigger(p.lastInput.gamepadIndex, 'lightTap', isSlice ? 0.55 : 0.4 + depth * 0.45);
+      this.rumble.trigger(p.lastInput.gamepadIndex, 'lightTap', motionDropShot ? 0.42 : isSlice ? 0.55 : 0.4 + depth * 0.45);
     }
     const burstColor = isSlice ? 0x38bdf8 : special === 'flame_power' ? 0xf55b00 : tier >= 2 ? 0x00d4ff : 0xfde047;
     this.sceneMgr.spawnBurst(startPos, burstColor, 10 + tier * 3, 5 + tier, 0.95);
@@ -3324,6 +3783,10 @@ export class GameController {
 
       if (ev.hitNetTop) {
         this.sceneMgr.triggerNetRipple(b.position.x);
+        this.audio.playNetClip();
+        if (!b.isDecoy && this.screen === 'playing') {
+          this.triggerCallout('擦网幸运球!', '球擦过球网减缓落地！', '#fde047', 'rgba(15, 118, 110, 0.92)', 0.78);
+        }
       }
 
       if (ev.wallRicochet) {
@@ -3342,6 +3805,12 @@ export class GameController {
 
       if (ev.bombTick) {
         this.audio.playBombTick(ev.bombTick === 'urgent');
+        if (ev.bombTick === 'urgent') {
+          this.rumble.trigger(this.players[0].lastInput.gamepadIndex, 'bombHeartbeat', 0.85);
+          if (this.playMode === '2p') {
+            this.rumble.trigger(this.players[1].lastInput.gamepadIndex, 'bombHeartbeat', 0.85);
+          }
+        }
       }
 
       if (ev.bombExploded) {
@@ -3410,6 +3879,14 @@ export class GameController {
       if (ev.bounced) {
         if (b.bounceCount === 1) {
           this.audio.playBounce(b.special === 'ice_slice' || b.special === 'ice_ult');
+          if (
+            !b.isDecoy &&
+            b.burstRole === 'none' &&
+            (Math.abs(b.position.x) >= HALF_W - 0.48 || Math.abs(b.position.z) >= HALF_L - 0.55) &&
+            !b.special.includes('ult')
+          ) {
+            this.triggerCallout('压线绝杀!', '刁钻压线好球！', '#fef08a', 'rgba(180, 83, 9, 0.9)', 0.7);
+          }
           if (b.plantMine) {
             this.sceneMgr.addMagmaMine(b.position.x, b.position.z, b.lastHitter, 7.0);
             b.plantMine = false;
@@ -3461,6 +3938,10 @@ export class GameController {
             this.sceneMgr.spawnShockwave(b.position, 0xef4444, 3.6, true);
             this.sceneMgr.spawnBurst(b.position, 0xf97316, 28, 8);
           }
+          if (this.handleTripleBurstMiss(b)) {
+            if (this.roundEndTimer > 0) return;
+            continue;
+          }
           const loserIdx: PlayerIndex = b.position.z >= 0 ? 0 : 1;
           this.scorePoint(loserIdx === 0 ? 1 : 0, b.isBomb ? '炸弹落地爆炸！' : '得分！', loserIdx === 0 ? '#f55b00' : '#00d4ff');
           return;
@@ -3478,11 +3959,58 @@ export class GameController {
           this.scorePoint(b.lastHitter, '激光贯穿得分！', '#00d4ff');
           return;
         }
+        if (this.handleTripleBurstMiss(b)) {
+          if (this.roundEndTimer > 0) return;
+          continue;
+        }
         const loserIdx: PlayerIndex = b.position.z >= 0 ? 0 : 1;
         this.scorePoint(loserIdx === 0 ? 1 : 0, '得分！', loserIdx === 0 ? '#f55b00' : '#00d4ff');
         return;
       }
     }
+  }
+
+  // 规则 A：连环三连发漏球结算（返回 true 表示已拦截处理）
+  private handleTripleBurstMiss(b: TennisBall): boolean {
+    if (b.burstRole === 'none' || !this.tripleBurst) return false;
+    const tb = this.tripleBurst;
+    b.active = false;
+    b.mesh.visible = false;
+    tb.missed++;
+    tb.remaining--;
+    const def = this.players[tb.defender];
+    if (tb.missed >= 2) {
+      const atkIdx = tb.attacker;
+      this.tripleBurst = null;
+      this.pendingDelayedBalls = [];
+      this.scorePoint(atkIdx, '连环三连发击穿！', '#c084fc');
+      return true;
+    }
+    def.energy = Math.max(0, def.energy - 15);
+    this.audio.playParryFail();
+    this.rumble.trigger(def.lastInput.gamepadIndex, 'lightTap', 0.85);
+    if (tb.remaining > 0) {
+      this.triggerCallout('漏接 1 颗!', '-15 能量 · 再漏 1 颗将丢分', '#fca5a5', 'rgba(153, 27, 27, 0.92)', 0.9);
+      return true;
+    }
+    // 挡下 2/3 只漏最后 1 颗：惊险守住，续球继续对拉防死锁
+    const defIdx = tb.defender;
+    const atkIdx = tb.attacker;
+    this.tripleBurst = null;
+    this.showBanner('挡下 2/3 惊险守住！续球继续对拉', '#22c55e', 1.25);
+    const lob = this.spawnBall();
+    const oppSign = atkIdx === 0 ? 1 : -1;
+    lob.launchArc({
+      start: new THREE.Vector3(def.x, 1.35, def.z + (defIdx === 0 ? -0.6 : 0.6)),
+      targetX: 0,
+      targetZ: oppSign * AIM_DEFAULT_Z,
+      duration: 1.15,
+      arcHeight: 2.35,
+      lastHitter: defIdx,
+      special: 'normal',
+      tier: this.getRallyTier(),
+    });
+    return true;
   }
 
   private scorePoint(winnerIdx: PlayerIndex, reason: string, color: string): void {
@@ -3515,7 +4043,33 @@ export class GameController {
       return;
     }
 
-    this.players[winnerIdx].score++;
+    if (this.ruleset === 'endless') {
+      this.goldenZone = null;
+      this.clearUltCinematic();
+      this.sceneMgr.setMeteorWarning(false);
+      this.sceneMgr.setParryWindowIndicator(false);
+      this.alertDefenderIndex = null;
+      this.parryAlertProgress = 0;
+      if (winnerIdx === 0) {
+        this.endlessScore += 150;
+        this.serverIndex = 0;
+        this.sceneMgr.triggerCrowdCheer(1.3);
+        this.audio.playScore(true);
+        this.showBanner('击穿陪练！+150 积分', '#4ade80', 1.2);
+      } else {
+        this.endlessLives = Math.max(0, this.endlessLives - 1);
+        this.serverIndex = 1;
+        this.audio.playParryFail();
+        const hearts = this.endlessLives > 0 ? '❤️'.repeat(this.endlessLives) : '0';
+        this.showBanner(`失误！剩余生命 ${hearts}`, '#ef4444', 1.25);
+      }
+      this.roundEndTimer = this.endlessLives <= 0 ? 0.95 : 1.0;
+      this.emitHud();
+      return;
+    }
+
+    const pts = this.courtEvent === 'double_point' ? 2 : 1;
+    this.players[winnerIdx].score = Math.min(this.targetScore, this.players[winnerIdx].score + pts);
     this.totalPointsScored++;
     this.serverIndex = winnerIdx;
     this.players[winnerIdx].rig.playAnim('Win', 1.1);
@@ -3527,7 +4081,11 @@ export class GameController {
     this.sceneMgr.setParryWindowIndicator(false);
     this.alertDefenderIndex = null;
     this.parryAlertProgress = 0;
-    this.showBanner(`P${winnerIdx + 1} ${reason}`, color, 1.2);
+    this.showBanner(
+      pts === 2 ? `P${winnerIdx + 1} 黄金双倍球 +2 分！` : `P${winnerIdx + 1} ${reason}`,
+      pts === 2 ? '#facc15' : color,
+      1.3,
+    );
     this.sceneMgr.updateScoreboard(
       this.players[0].score,
       this.players[1].score,
@@ -3539,6 +4097,21 @@ export class GameController {
   }
 
   private afterPointDelay(): void {
+    if (this.ruleset === 'endless') {
+      if (this.endlessLives <= 0) {
+        this.finishMatch(1);
+        return;
+      }
+      const hasUnownedEndless = CHIP_ORDER.some((id) => !this.players[0].chips.includes(id));
+      if (hasUnownedEndless && this.endlessRallies - this.endlessLastChipRally >= 10) {
+        this.endlessLastChipRally = this.endlessRallies;
+        this.enterChipSelect();
+        return;
+      }
+      this.prepareNextPoint();
+      return;
+    }
+
     if (this.players[0].score >= this.targetScore) {
       this.finishMatch(0);
       return;
@@ -3566,6 +4139,70 @@ export class GameController {
     this.paused = false;
     this.clearUltCinematic();
     this.clearBalls();
+    this.feverLevel = 0;
+    this.sceneMgr.setFeverLevel(0);
+    this.sceneMgr.setCourtEventVisual('none', 0);
+
+    // 结算评级与本机最佳纪录持久化
+    const prev = this.loadRecords();
+    const isEndless = this.ruleset === 'endless';
+    let isNewRecord = false;
+    const nextRec: LocalRecords = { ...prev };
+    if (this.matchMaxRally > nextRec.bestMaxRally) {
+      nextRec.bestMaxRally = this.matchMaxRally;
+      isNewRecord = true;
+    }
+    if (this.matchMaxSpeedKmh > nextRec.bestMaxSpeedKmh) {
+      nextRec.bestMaxSpeedKmh = this.matchMaxSpeedKmh;
+      isNewRecord = true;
+    }
+    if (isEndless && this.endlessScore > nextRec.bestEndlessScore) {
+      nextRec.bestEndlessScore = this.endlessScore;
+      isNewRecord = true;
+    }
+    this.saveRecords(nextRec);
+
+    let gradeScore = 0;
+    if (isEndless) {
+      gradeScore = this.endlessScore / 35 + this.matchParryCount[0] * 18 + this.matchMaxSpeedKmh * 0.1;
+    } else {
+      gradeScore =
+        (winner === 0 ? 45 : 15) +
+        this.matchMaxRally * 3.5 +
+        this.matchParryCount[0] * 16 +
+        this.matchUltHits[0] * 10 +
+        this.matchSmashCount[0] * 2 +
+        Math.max(0, this.matchMaxSpeedKmh - 140) * 0.25;
+    }
+    const grade: 'S+' | 'S' | 'A' | 'B' =
+      gradeScore >= 98 ? 'S+' : gradeScore >= 72 ? 'S' : gradeScore >= 46 ? 'A' : 'B';
+    const gradeTitle =
+      grade === 'S+'
+        ? '超频球王'
+        : grade === 'S'
+          ? '火力压制'
+          : grade === 'A'
+            ? '节奏大师'
+            : '潜力新星';
+
+    this.matchStats = {
+      maxRally: this.matchMaxRally,
+      maxSpeedKmh: this.matchMaxSpeedKmh,
+      parryCount: [this.matchParryCount[0], this.matchParryCount[1]],
+      ultHits: [this.matchUltHits[0], this.matchUltHits[1]],
+      smashCount: [this.matchSmashCount[0], this.matchSmashCount[1]],
+      grade,
+      gradeTitle,
+      isNewRecord,
+      bestMaxRally: nextRec.bestMaxRally,
+      bestMaxSpeedKmh: nextRec.bestMaxSpeedKmh,
+      bestEndlessScore: nextRec.bestEndlessScore,
+      endlessScore: this.endlessScore,
+      endlessRallies: this.endlessRallies,
+      endlessWave: this.endlessWave,
+      synergies: [getActiveSynergies(this.players[0].chips), getActiveSynergies(this.players[1].chips)],
+    };
+
     this.players[winner].rig.playAnim('Win', 4.0);
     this.audio.playMatchWin();
     this.sceneMgr.triggerCrowdCheer(3.0);
@@ -3591,7 +4228,9 @@ export class GameController {
       this.drawThreeChips(1, [], this.chipComebackTier[1]),
     ];
     if (this.chipChoices[0].length === 0) this.chipPicked[0] = 'giant_racket';
-    if (this.playMode === '1p') {
+    if (this.ruleset === 'endless') {
+      this.chipPicked[1] = 'giant_racket';
+    } else if (this.playMode === '1p') {
       const rank: Record<ChipRarity, number> = { prismatic: 3, gold: 2, silver: 1 };
       const aiChoices = this.chipChoices[1];
       if (aiChoices.length > 0) {
@@ -3843,6 +4482,7 @@ export class GameController {
         parryProgress: p.parryProgress,
         chips: p.chips.slice(),
         chipStacks,
+        synergies: getActiveSynergies(p.chips),
         controlMode: p.controlMode,
         motionSensitivity: p.motionSensitivity,
         ready: p.ready,
@@ -3888,6 +4528,18 @@ export class GameController {
       chipRerollsLeft: [this.chipRerollsLeft[0], this.chipRerollsLeft[1]],
       chipComebackTier: [this.chipComebackTier[0], this.chipComebackTier[1]],
       chronoActive: this.players[0].chronoTimer > 0 || this.players[1].chronoTimer > 0,
+      courtTheme: this.courtTheme,
+      courtEvent: this.courtEvent,
+      courtWindDir: this.courtWindDir,
+      lastSpeedKmh: this.lastSpeedKmh,
+      lastSpeedHot: this.lastSpeedHot,
+      lastSpeedSeq: this.lastSpeedSeq,
+      feverLevel: this.feverLevel,
+      endlessLives: this.endlessLives,
+      endlessScore: this.endlessScore,
+      endlessWave: this.endlessWave,
+      endlessRallies: this.endlessRallies,
+      matchStats: this.matchStats,
       players: [makePlayerHud(0), makePlayerHud(1)],
       connectedGamepads: this.inputMgr.getConnectedGamepadCount(),
       modelsLoaded: { ...this.modelRepo.loadedMap },
@@ -3913,6 +4565,16 @@ export class GameController {
         chipComebackTier: [this.chipComebackTier[0], this.chipComebackTier[1]],
         chipRerollsLeft: [this.chipRerollsLeft[0], this.chipRerollsLeft[1]],
         chipChoices: [this.chipChoices[0].slice(), this.chipChoices[1].slice()],
+        courtTheme: this.courtTheme,
+        courtEvent: this.courtEvent,
+        feverLevel: this.feverLevel,
+        endlessLives: this.endlessLives,
+        endlessScore: this.endlessScore,
+        endlessWave: this.endlessWave,
+        endlessRallies: this.endlessRallies,
+        pendingDelayedCount: this.pendingDelayedBalls.length,
+        tripleBurst: this.tripleBurst ? { ...this.tripleBurst } : null,
+        matchStats: this.matchStats,
         ultCinematic: this.getUltCinematicHud(),
         tutorialActive: this.tutorialActive,
         tutorialStep: this.tutorialActive ? this.tutorialPhase : null,
@@ -3948,6 +4610,65 @@ export class GameController {
         this.syncChipVisuals();
         this.emitHud();
       },
+      setCourtTheme: (t: CourtThemeId) => this.setCourtTheme(t),
+      setCourtEvent: (ev: CourtEventType, windDir: -1 | 0 | 1 = 1) => {
+        this.courtEvent = ev;
+        this.courtWindDir = ev === 'crosswind' ? windDir : 0;
+        this.sceneMgr.setCourtEventVisual(this.courtEvent, this.courtWindDir);
+        this.emitHud();
+      },
+      startEndless: () => {
+        this.ruleset = 'endless';
+        this.playMode = '1p';
+        this.startMatch();
+      },
+      damageEndlessLife: () => this.scorePoint(1, '测试失误', '#ef4444'),
+      forceMatchOver: (winner: PlayerIndex = 0) => {
+        this.matchMaxRally = Math.max(this.matchMaxRally, 14);
+        this.matchMaxSpeedKmh = Math.max(this.matchMaxSpeedKmh, 248);
+        this.matchParryCount[0] = Math.max(this.matchParryCount[0], 3);
+        this.matchUltHits[0] = Math.max(this.matchUltHits[0], 2);
+        this.matchSmashCount[0] = Math.max(this.matchSmashCount[0], 9);
+        this.finishMatch(winner);
+      },
+      getActiveSynergies: (idx: PlayerIndex) => getActiveSynergies(this.players[idx].chips),
+      getPendingDelayedCount: () => this.pendingDelayedBalls.length,
+      getTripleBurstState: () => (this.tripleBurst ? { ...this.tripleBurst } : null),
+      triggerTripleBurstTest: () => {
+        // 触发 P1 重扣测试连环三连发（规则 A）
+        this.waitingForServe = false;
+        this.clearBalls();
+        this.players[0].tripleBallUsedThisPoint = false;
+        const b = this.spawnBall();
+        b.position.set(this.players[0].x, 1.35, this.players[0].z - 0.5);
+        b.lastHitter = 1;
+        b.hitCooldown = 0;
+        this.executeSwing(this.players[0], 'right', 0.92, false, true);
+        const firstRun = { pending: this.pendingDelayedBalls.length, tb: this.tripleBurst ? { ...this.tripleBurst } : null };
+        // 同分再重扣一次应不再重复入队
+        const b2 = this.spawnBall();
+        b2.position.set(this.players[0].x, 1.35, this.players[0].z - 0.5);
+        b2.lastHitter = 1;
+        b2.hitCooldown = 0;
+        this.executeSwing(this.players[0], 'right', 0.92, false, true);
+        return { firstRun, secondPending: this.pendingDelayedBalls.length };
+      },
+      simulateBurstMiss: (times: number) => {
+        for (let i = 0; i < times; i++) {
+          if (!this.tripleBurst) break;
+          const b = this.spawnBall();
+          b.burstRole = i === 2 ? 'final' : 'shatter';
+          this.handleTripleBurstMiss(b);
+        }
+        return {
+          p1Score: this.players[0].score,
+          p2Score: this.players[1].score,
+          p2Energy: this.players[1].energy,
+          roundEndTimer: this.roundEndTimer,
+          tb: this.tripleBurst ? { ...this.tripleBurst } : null,
+        };
+      },
+      scorePointForTest: (winner: PlayerIndex) => this.scorePoint(winner, '测试得分', '#facc15'),
       chipMeta: CHIPS,
     };
   }

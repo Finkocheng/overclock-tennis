@@ -1,4 +1,5 @@
 import { GameController } from './game';
+import { downloadMatchPoster } from './poster';
 import {
   AI_CONFIGS,
   AI_ORDER,
@@ -6,11 +7,17 @@ import {
   CHARACTERS,
   CHIP_RARITY_META,
   CHIPS,
+  COURT_EVENTS,
+  COURT_THEME_META,
+  COURT_THEME_ORDER,
   ChipId,
+  CourtThemeId,
   GameHUDState,
   PlayerIndex,
   PlayerRuntimeHUD,
+  SYNERGIES,
   Vec2,
+  getCardSynergyHint,
 } from './types';
 
 function renderStickSvg(pos: Vec2, trail: Vec2[], accent: string): string {
@@ -51,6 +58,8 @@ export class UIManager {
   private game: GameController;
   private lastStructKey = '';
   private lastCalloutId = -1;
+  private lastSpeedSeq = -1;
+  private lastState: GameHUDState | null = null;
   private boundClick = false;
 
   constructor(root: HTMLElement, game: GameController) {
@@ -76,9 +85,20 @@ export class UIManager {
 
     if (action === 'mode-1p') this.game.enterReady('1p');
     else if (action === 'mode-2p') this.game.enterReady('2p');
+    else if (action === 'mode-endless') this.game.enterEndless();
     else if (action === 'home') this.game.goHome();
     else if (action === 'ruleset-classic') this.game.setRuleset('classic');
     else if (action === 'ruleset-chaos') this.game.setRuleset('chaos');
+    else if (action === 'ruleset-endless') this.game.setRuleset('endless');
+    else if (action === 'court-theme') this.game.setCourtTheme(target.dataset.theme as CourtThemeId);
+    else if (action === 'export-poster') {
+      if (this.lastState) {
+        const dataUrl = downloadMatchPoster(this.lastState);
+        (window as unknown as Record<string, unknown>).__LAST_POSTER_URL__ = dataUrl;
+        target.textContent = '已保存战绩图 ✓';
+        target.classList.add('saved');
+      }
+    }
     else if (action === 'score-target') this.game.setTargetScore(Number(target.dataset.score ?? '5'));
     else if (action === 'ai-diff') this.game.setAiDifficulty(target.dataset.diff as 'novice' | 'pro' | 'overclock');
     else if (action === 'pick-char') this.game.selectCharacter(idx, target.dataset.char as 'penguin' | 'lion' | 'mecha');
@@ -127,21 +147,22 @@ export class UIManager {
     if (state.screen === 'ready') {
       const ns0 = p0.input.nsGyro;
       const ns1 = p1.input.nsGyro;
-      return `ready|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${ns0?.connected ? 1 : 0}${ns0?.calibrated ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${ns1?.connected ? 1 : 0}${ns1?.calibrated ? 1 : 0}|${modelsKey}`;
+      return `ready|${state.playMode}|${state.ruleset}|${state.courtTheme ?? 'neon'}|${state.targetScore}|${state.aiDifficulty}|${state.muted ? 1 : 0}|${p0.charId}|${p0.controlMode}|${p0.ready ? 1 : 0}|${p0.input.motionCalibrated ? 1 : 0}|${p0.input.motionHintVisible ? 1 : 0}|${ns0?.connected ? 1 : 0}${ns0?.calibrated ? 1 : 0}|${p1.charId}|${p1.controlMode}|${p1.ready ? 1 : 0}|${p1.input.motionCalibrated ? 1 : 0}|${p1.input.motionHintVisible ? 1 : 0}|${ns1?.connected ? 1 : 0}${ns1?.calibrated ? 1 : 0}|${modelsKey}`;
     }
     if (state.screen === 'playing') {
       const t = state.tutorial;
-      return `playing|${state.playMode}|${state.ruleset}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${p1.isAi ? 1 : 0}|${t?.active ? 1 : 0}|${t?.freePractice ? 1 : 0}|${t?.maskOpen ? 1 : 0}|${t?.step ?? ''}|${t?.highlightHud ? 1 : 0}`;
+      return `playing|${state.playMode}|${state.ruleset}|${state.courtTheme ?? 'neon'}|${state.targetScore}|${state.muted ? 1 : 0}|${state.paused ? 1 : 0}|${state.paused ? state.pauseCursor : -1}|${p0.charId}|${p0.controlMode}|${p0.chips.join(',')}|${(p0.synergies ?? []).join(',')}|${p1.charId}|${p1.controlMode}|${p1.chips.join(',')}|${(p1.synergies ?? []).join(',')}|${p1.isAi ? 1 : 0}|${t?.active ? 1 : 0}|${t?.freePractice ? 1 : 0}|${t?.maskOpen ? 1 : 0}|${t?.step ?? ''}|${t?.highlightHud ? 1 : 0}`;
     }
     if (state.screen === 'chip_select') {
       const rr = state.chipRerollsLeft ?? [0, 0];
       const cb = state.chipComebackTier ?? [0, 0];
-      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
+      return `chip|${state.playMode}|${state.ruleset}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
     }
-    return `over|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}`;
+    return `over|${state.ruleset}|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}|${state.matchStats?.grade ?? ''}|${state.matchStats?.endlessScore ?? 0}`;
   }
 
   public render(state: GameHUDState): void {
+    this.lastState = state;
     const structKey = this.computeStructKey(state);
     if (structKey !== this.lastStructKey) {
       this.lastStructKey = structKey;
@@ -227,17 +248,21 @@ export class UIManager {
         </div>
         <div class="home-hero">
           <h1 class="home-title">超频网球</h1>
-          <p class="home-sub">RS 2D 落点光标 · 极窄窗口反制必杀 · 第三人称必杀特写 · 乱斗卡牌叠加</p>
-          <div class="home-cta-row three-col">
+          <p class="home-sub">连环三连发 · 海克斯羁绊 · 随机超频事件 · 三套主题球场 · 无尽生存刷榜</p>
+          <div class="home-cta-row four-col">
             <button class="btn-primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
               <span class="btn-big">单人挑战</span>
-              <span class="btn-tip">对战 3 档 AI 机器人</span>
+              <span class="btn-tip">经典 / 乱斗 · 3 档 AI</span>
             </button>
             <button class="btn-secondary ${state.homeCursor === 1 ? 'focused' : ''}" data-action="mode-2p">
               <span class="btn-big">双人分屏</span>
-              <span class="btn-tip">16:9 横屏双相机对战</span>
+              <span class="btn-tip">16:9 横屏双相机互坑</span>
             </button>
-            <button class="btn-secondary btn-tut-entry ${state.homeCursor === 2 ? 'focused' : ''}" data-action="start-tutorial">
+            <button class="btn-secondary btn-endless-entry ${state.homeCursor === 2 ? 'focused' : ''}" data-action="mode-endless">
+              <span class="btn-big">无尽生存</span>
+              <span class="btn-tip">3 条命 · 极限刷榜晒图</span>
+            </button>
+            <button class="btn-secondary btn-tut-entry ${state.homeCursor === 3 ? 'focused' : ''}" data-action="start-tutorial">
               <span class="btn-big">新手教学</span>
               <span class="btn-tip">6 步蒙版 + 自由练习场</span>
             </button>
@@ -330,7 +355,7 @@ export class UIManager {
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
                   <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.6]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.0]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -358,16 +383,21 @@ export class UIManager {
           <div class="switch-group">
             <button class="seg-btn ${state.ruleset === 'classic' ? 'active' : ''}" data-action="ruleset-classic">经典竞技</button>
             <button class="seg-btn ${state.ruleset === 'chaos' ? 'active' : ''}" data-action="ruleset-chaos">超频乱斗</button>
-          </div>
-          <div class="switch-group">
-            ${scoreOpts
-              .map(
-                (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
-              )
-              .join('')}
+            ${!is2p ? `<button class="seg-btn ${state.ruleset === 'endless' ? 'active' : ''}" data-action="ruleset-endless">无尽生存</button>` : ''}
           </div>
           ${
-            !is2p
+            state.ruleset === 'endless'
+              ? `<span class="ready-info-pill">3 条命 · 球速递增 · 每 10 拍抽海克斯</span>`
+              : `<div class="switch-group">
+                  ${scoreOpts
+                    .map(
+                      (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
+                    )
+                    .join('')}
+                </div>`
+          }
+          ${
+            !is2p && state.ruleset !== 'endless'
               ? `<div class="switch-group">
                   ${AI_ORDER.map(
                     (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
@@ -375,6 +405,11 @@ export class UIManager {
                 </div>`
               : ''
           }
+          <div class="switch-group">
+            ${COURT_THEME_ORDER.map(
+              (th) => `<button class="seg-btn ${(state.courtTheme ?? 'neon') === th ? 'active' : ''}" data-action="court-theme" data-theme="${th}">${COURT_THEME_META[th].shortName}</button>`,
+            ).join('')}
+          </div>
           <button class="btn-icon" data-action="start-tutorial">新手教学</button>
           <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
         </div>
@@ -429,7 +464,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.6]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.0]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -478,6 +513,13 @@ export class UIManager {
                 <input type="range" min="0.5" max="2.0" step="0.1" value="${p.motionSensitivity.toFixed(1)}" data-action="sens-slider" data-player="${idx}" />
                 <em id="hw-sens-${idx}">${p.motionSensitivity.toFixed(1)}×</em>
               </div>`
+            : ''
+        }
+        ${
+          (p.synergies ?? []).length > 0
+            ? `<div class="hud-synergy-row">${(p.synergies ?? [])
+                .map((sid) => `<span class="hud-syn-pill" style="--syn:${SYNERGIES[sid].color}">✦ ${SYNERGIES[sid].name}</span>`)
+                .join('')}</div>`
             : ''
         }
         ${
@@ -625,13 +667,13 @@ export class UIManager {
               <div class="top-en-track"><div id="top-en-bar-0" class="top-en-fill p1" style="width:0%"></div></div>
               <div id="top-ult-0" class="top-ult-pill" style="display:none">${state.players[0].controlMode === 'motion' ? '⚡ 必杀就绪！按住RT/ZR甩拍' : '⚡ 必杀就绪！LT+RT'}</div>
             </div>
-            <div class="score-pill">
-              <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
+            <div class="score-pill ${state.ruleset === 'endless' ? 'is-endless' : ''}">
+              <span id="sc-p1" class="sc p1">${state.ruleset === 'endless' ? '❤️'.repeat(Math.max(0, state.endlessLives ?? 3)) : state.players[0].score}</span>
               <span class="sc-mid">
-                <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : state.ruleset === 'classic' ? `经典 · ${state.targetScore}分` : `乱斗 · ${state.targetScore}局`}</b>
-                <small id="sc-rally">${tut?.freePractice ? '无限喂球' : tut?.active ? `步骤 ${tut.stepIndex}/${tut.totalSteps}` : '待发球'}</small>
+                <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : state.ruleset === 'endless' ? `无尽 · W${state.endlessWave ?? 1}` : state.ruleset === 'classic' ? `经典 · ${state.targetScore}分` : `乱斗 · ${state.targetScore}局`}</b>
+                <small id="sc-rally">${tut?.freePractice ? '无限喂球' : tut?.active ? `步骤 ${tut.stepIndex}/${tut.totalSteps}` : state.ruleset === 'endless' ? `${state.endlessRallies ?? 0} 拍` : '待发球'}</small>
               </span>
-              <span id="sc-p2" class="sc p2">${state.players[1].score}</span>
+              <span id="sc-p2" class="sc p2">${state.ruleset === 'endless' ? `${state.endlessScore ?? 0}` : state.players[1].score}</span>
             </div>
             <div class="top-en-slot p2" id="top-en-wrap-1">
               <div class="top-en-head"><span>${isSplit ? 'P2 能量' : 'AI 能量'}</span><b id="top-en-txt-1">0%</b></div>
@@ -646,6 +688,8 @@ export class UIManager {
         </div>
         ${tut?.active && !tut.freePractice ? '<button class="btn-tiny tut-skip-btn" data-action="skip-tutorial">跳过教学</button>' : ''}
         ${this.renderPracticeBar(state)}
+        <div id="court-event-pill" class="court-event-pill" style="display:none"></div>
+        <div id="speed-meter" class="speed-meter" style="display:none"></div>
         <div id="bomb-timer" class="bomb-timer" style="display:none"></div>
         <div id="event-banner" class="event-banner" style="display:none"></div>
         <div id="hit-callout" class="hit-callout" style="display:none">
@@ -670,12 +714,57 @@ export class UIManager {
     const tierNames = ['普通球', '火焰球', '闪电球', '太阳陨石球'];
 
     const s1 = document.getElementById('sc-p1');
-    if (s1) s1.textContent = String(state.players[0].score);
+    if (s1) {
+      s1.textContent =
+        state.ruleset === 'endless'
+          ? (state.endlessLives ?? 0) > 0
+            ? '❤️'.repeat(state.endlessLives ?? 0)
+            : '0'
+          : String(state.players[0].score);
+    }
     const s2 = document.getElementById('sc-p2');
-    if (s2) s2.textContent = String(state.players[1].score);
+    if (s2) {
+      s2.textContent = state.ruleset === 'endless' ? `${state.endlessScore ?? 0}` : String(state.players[1].score);
+    }
+    const midB = document.querySelector('.sc-mid b');
+    if (midB && state.ruleset === 'endless' && !state.tutorial?.active) {
+      midB.textContent = `无尽 · W${state.endlessWave ?? 1}`;
+    }
     const rallyEl = document.getElementById('sc-rally');
     if (rallyEl && !state.tutorial?.active) {
-      rallyEl.textContent = state.rallyCount > 0 ? `${state.rallyCount} 拍 · ${tierNames[state.ballTier]}` : '待发球';
+      rallyEl.textContent =
+        state.ruleset === 'endless'
+          ? `${state.endlessRallies ?? 0} 拍`
+          : state.rallyCount > 0
+            ? `${state.rallyCount} 拍 · ${tierNames[state.ballTier]}`
+            : '待发球';
+    }
+    const evPill = document.getElementById('court-event-pill');
+    if (evPill) {
+      const ev = state.courtEvent ?? 'none';
+      if (ev !== 'none') {
+        const spec = COURT_EVENTS[ev];
+        const windTxt = ev === 'crosswind' ? (state.courtWindDir === -1 ? '（← 强风）' : '（强风 →）') : '';
+        evPill.style.display = 'inline-flex';
+        evPill.style.setProperty('--ev-color', spec.color);
+        evPill.textContent = `⚡ ${spec.name}${windTxt} · ${spec.desc}`;
+      } else {
+        evPill.style.display = 'none';
+      }
+    }
+    const spdEl = document.getElementById('speed-meter');
+    if (spdEl) {
+      const seq = state.lastSpeedSeq ?? 0;
+      const kmh = state.lastSpeedKmh ?? 0;
+      if (kmh > 0 && seq !== this.lastSpeedSeq) {
+        this.lastSpeedSeq = seq;
+        spdEl.style.display = 'inline-flex';
+        spdEl.textContent = `${kmh} km/h`;
+        spdEl.classList.remove('hot', 'pop');
+        void spdEl.offsetWidth;
+        if (state.lastSpeedHot) spdEl.classList.add('hot');
+        spdEl.classList.add('pop');
+      }
     }
     const fpsEl = document.getElementById('fps-badge');
     if (fpsEl) fpsEl.textContent = `${state.fps} FPS`;
@@ -985,12 +1074,17 @@ export class UIManager {
               .map((cid, ci) => {
                 const c = CHIPS[cid];
                 const rm = CHIP_RARITY_META[c.rarity];
+                const synHint = getCardSynergyHint(state.players[idx].chips, cid);
+                const synHtml = synHint
+                  ? `<span class="chip-syn-tag ${synHint.completes ? 'completes' : ''}" style="--syn:${synHint.color}">${synHint.completes ? `⚡ 凑齐羁绊：${synHint.name}` : `羁绊：${synHint.name}`}</span>`
+                  : '';
                 const isSelected = picked === cid;
                 const isCursor = state.chipCursor[idx] === ci && picked === null;
                 return `<button class="chip-card rarity-${c.rarity} ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-chip="${cid}">
                   <span class="chip-rarity-badge ${c.rarity}">${rm.label}</span>
                   <strong>${c.name}</strong>
                   <p>${c.desc}</p>
+                  ${synHtml}
                 </button>`;
               })
               .join('')}
@@ -1018,14 +1112,90 @@ export class UIManager {
 
   private buildMatchOver(state: GameHUDState): void {
     const wIdx = state.winnerIndex ?? 0;
+    const isEndless = state.ruleset === 'endless';
+    const p0 = state.players[0];
+    const p1 = state.players[1];
+    const p0Char = CHARACTERS[p0.charId];
     const wChar = CHARACTERS[state.players[wIdx].charId];
+    const stats = state.matchStats;
+    const themeMeta = COURT_THEME_META[state.courtTheme ?? 'neon'];
+    const grade = stats?.grade ?? 'A';
+    const gradeTitle = stats?.gradeTitle ?? '节奏选手';
+    const syns = stats?.synergies[0] ?? p0.synergies ?? [];
+    const modeTag = isEndless
+      ? `无尽生存 · W${stats?.endlessWave ?? state.endlessWave ?? 1}`
+      : state.ruleset === 'chaos'
+        ? `超频乱斗 · ${state.targetScore}局`
+        : `经典竞技 · ${state.targetScore}分制`;
+    const subTag = isEndless
+      ? '单人挑战'
+      : state.playMode === '2p'
+        ? '双人分屏'
+        : `AI ${AI_CONFIGS[state.aiDifficulty].name}`;
+    const ctrlTag = p0.controlMode === 'motion' ? '体感模式' : '摇杆模式';
+
+    const buildChipsHtml =
+      syns.length > 0 || p0.chips.length > 0
+        ? `<div class="end-build-row">
+            ${syns
+              .map((sid) => `<span class="end-syn-pill" style="--syn:${SYNERGIES[sid].color}">✦ ${SYNERGIES[sid].name}</span>`)
+              .join('')}
+            ${p0.chips
+              .slice(0, 8)
+              .map((cid) => `<span class="end-chip-pill rarity-${CHIPS[cid].rarity}">${CHIPS[cid].name}</span>`)
+              .join('')}
+            ${p0.chips.length > 8 ? `<span class="end-chip-more">+${p0.chips.length - 8}</span>` : ''}
+          </div>`
+        : '';
+
     this.root.innerHTML = `
       <div class="overlay end-overlay">
-        <div class="end-card">
-          <div class="end-badge" style="color:${wChar.accentHex}">P${wIdx + 1} 获胜</div>
-          <h2>${wChar.name}</h2>
-          <div class="end-score">${state.players[0].score} : ${state.players[1].score}</div>
+        <div class="end-card end-stats-card">
+          <div class="end-top-row">
+            <div class="end-head-left">
+              <div class="end-badge-row">
+                <span class="end-badge" style="color:${isEndless ? '#f59e0b' : wChar.accentHex}">
+                  ${isEndless ? '无尽挑战结束' : `P${wIdx + 1} ${wChar.name} 获胜`}
+                </span>
+                ${stats?.isNewRecord ? '<span class="end-new-rec">新纪录!</span>' : ''}
+              </div>
+              <div class="end-meta-row">
+                <span>${modeTag}</span>
+                <span>${subTag}</span>
+                <span>${ctrlTag}</span>
+                <span>${themeMeta.shortName}</span>
+              </div>
+              <div class="end-score ${isEndless ? 'endless' : ''}">
+                ${isEndless ? `${(stats?.endlessScore ?? state.endlessScore ?? 0).toLocaleString()} 分` : `${p0.score} : ${p1.score}`}
+              </div>
+              <div class="end-sub-player">P1 ${p0Char.name} · 本机最佳：${stats?.bestMaxRally ?? 0}拍 / ${stats?.bestMaxSpeedKmh ?? 0}km/h</div>
+            </div>
+            <div class="grade-stamp grade-${grade.replace('+', 'p')}">
+              <strong>${grade}</strong>
+              <span>${gradeTitle}</span>
+            </div>
+          </div>
+          <div class="end-stats-grid">
+            <div class="end-stat-box">
+              <em>${isEndless ? '坚持拍数' : '最长连拍'}</em>
+              <b>${isEndless ? (stats?.endlessRallies ?? state.endlessRallies ?? 0) : (stats?.maxRally ?? 0)}<small> 拍</small></b>
+            </div>
+            <div class="end-stat-box">
+              <em>最高球速</em>
+              <b>${stats?.maxSpeedKmh ?? 0}<small> km/h</small></b>
+            </div>
+            <div class="end-stat-box">
+              <em>极限弹反</em>
+              <b>${stats?.parryCount[0] ?? 0}<small> 次</small></b>
+            </div>
+            <div class="end-stat-box">
+              <em>${isEndless ? '到达波次' : '暴扣 / 大招'}</em>
+              <b>${isEndless ? `W${stats?.endlessWave ?? state.endlessWave ?? 1}` : `${stats?.smashCount[0] ?? 0} / ${stats?.ultHits[0] ?? 0}`}</b>
+            </div>
+          </div>
+          ${buildChipsHtml}
           <div class="end-actions">
+            <button class="btn-poster" data-action="export-poster">保存战绩图 (晒图参赛)</button>
             <button class="btn-primary" data-action="rematch">再来一局 (A)</button>
             <button class="btn-secondary" data-action="back-ready">返回选人 (B)</button>
           </div>

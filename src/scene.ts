@@ -10,6 +10,8 @@ import {
   BACK_WALL_Z,
   COURT_L,
   COURT_W,
+  CourtEventType,
+  CourtThemeId,
   HALF_L,
   HALF_W,
   NET_H,
@@ -124,6 +126,20 @@ export class SceneManager {
   private ledTexture!: THREE.CanvasTexture;
   private ledGroup = new THREE.Group();
   private neonStrips: THREE.MeshStandardMaterial[] = [];
+  private neonBaseColors: [number, number] = [0x00d4ff, 0xf55b00];
+  private courtTheme: CourtThemeId = 'neon';
+  private courtTextures: Partial<Record<CourtThemeId, THREE.CanvasTexture>> = {};
+  private floorMat!: THREE.MeshStandardMaterial;
+  private outerFloorMat!: THREE.MeshStandardMaterial;
+  private wallMat!: THREE.MeshStandardMaterial;
+  private hemiLight!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private rimLightL!: THREE.DirectionalLight;
+  private rimLightR!: THREE.DirectionalLight;
+  private feverLevel: 0 | 1 | 2 = 0;
+  private activeEvent: CourtEventType = 'none';
+  private activeWindDir: -1 | 0 | 1 = 0;
+  private windParticleAccum = 0;
 
   private crowdTorsoMesh!: THREE.InstancedMesh;
   private crowdHeadMesh!: THREE.InstancedMesh;
@@ -233,6 +249,7 @@ export class SceneManager {
 
   private setupLights(): void {
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.58);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.48);
@@ -246,14 +263,17 @@ export class SceneManager {
     keyLight.shadow.camera.top = 18;
     keyLight.shadow.camera.bottom = -18;
     keyLight.shadow.bias = -0.0005;
+    this.keyLight = keyLight;
     this.scene.add(keyLight);
 
     const rimCyan = new THREE.DirectionalLight(0x38bdf8, 0.55);
     rimCyan.position.set(-14, 10, -14);
+    this.rimLightL = rimCyan;
     this.scene.add(rimCyan);
 
     const rimOrange = new THREE.DirectionalLight(0xfb923c, 0.45);
     rimOrange.position.set(14, 9, -12);
+    this.rimLightR = rimOrange;
     this.scene.add(rimOrange);
   }
 
@@ -412,7 +432,14 @@ export class SceneManager {
     return tex;
   }
 
-  private createCourtTexture(): THREE.CanvasTexture {
+  private createCourtTexture(theme: CourtThemeId = 'neon'): THREE.CanvasTexture {
+    const palette =
+      theme === 'ice'
+        ? { outer: '#0a2a43', c0: '#165e8c', c1: '#38bdf8', border: 'rgba(103,232,249,0.85)', line: '#f0f9ff', mid: 'rgba(224,242,254,0.12)' }
+        : theme === 'volcano'
+          ? { outer: '#1f1014', c0: '#451a1a', c1: '#7c2d12', border: 'rgba(251,146,60,0.85)', line: '#fef3c7', mid: 'rgba(254,215,170,0.08)' }
+          : { outer: '#0f3f5c', c0: '#1d6fa5', c1: '#2584c4', border: 'rgba(245,91,0,0.65)', line: '#f8fafc', mid: 'rgba(255,255,255,0.05)' };
+
     const cw = 1024;
     const ch = 1536;
     const canvas = document.createElement('canvas');
@@ -420,7 +447,7 @@ export class SceneManager {
     canvas.height = ch;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = '#0f3f5c';
+    ctx.fillStyle = palette.outer;
     ctx.fillRect(0, 0, cw, ch);
 
     ctx.fillStyle = 'rgba(255,255,255,0.028)';
@@ -436,20 +463,20 @@ export class SceneManager {
     const innerH = ch - padY * 2;
 
     const grad = ctx.createLinearGradient(0, padY, 0, padY + innerH);
-    grad.addColorStop(0, '#1d6fa5');
-    grad.addColorStop(0.5, '#2584c4');
-    grad.addColorStop(1, '#1d6fa5');
+    grad.addColorStop(0, palette.c0);
+    grad.addColorStop(0.5, palette.c1);
+    grad.addColorStop(1, palette.c0);
     ctx.fillStyle = grad;
     ctx.fillRect(padX, padY, innerW, innerH);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    ctx.fillStyle = palette.mid;
     ctx.fillRect(padX, padY + innerH * 0.42, innerW, innerH * 0.16);
 
-    ctx.strokeStyle = 'rgba(245,91,0,0.65)';
+    ctx.strokeStyle = palette.border;
     ctx.lineWidth = 10;
     ctx.strokeRect(padX - 18, padY - 18, innerW + 36, innerH + 36);
 
-    ctx.strokeStyle = '#f8fafc';
+    ctx.strokeStyle = palette.line;
     ctx.lineWidth = 10;
     ctx.strokeRect(padX, padY, innerW, innerH);
 
@@ -542,7 +569,8 @@ export class SceneManager {
   }
 
   private buildArena(): void {
-    const courtTex = this.createCourtTexture();
+    const courtTex = this.createCourtTexture('neon');
+    this.courtTextures.neon = courtTex;
     const floorGeo = new THREE.PlaneGeometry(18, 30);
     const floorMat = new THREE.MeshStandardMaterial({
       map: courtTex,
@@ -550,15 +578,15 @@ export class SceneManager {
       metalness: 0.04,
       envMapIntensity: 0.25,
     });
+    this.floorMat = floorMat;
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    const outerFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(60, 66),
-      new THREE.MeshStandardMaterial({ color: 0x0f1f33, roughness: 0.72, metalness: 0.15 }),
-    );
+    const outerFloorMat = new THREE.MeshStandardMaterial({ color: 0x0f1f33, roughness: 0.72, metalness: 0.15 });
+    this.outerFloorMat = outerFloorMat;
+    const outerFloor = new THREE.Mesh(new THREE.PlaneGeometry(60, 66), outerFloorMat);
     outerFloor.rotation.x = -Math.PI / 2;
     outerFloor.position.y = -0.02;
     outerFloor.receiveShadow = true;
@@ -601,6 +629,7 @@ export class SceneManager {
     }
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x1e334f, roughness: 0.52, metalness: 0.32 });
+    this.wallMat = wallMat;
     const cyanStrip = new THREE.MeshStandardMaterial({
       color: 0x22d3ee,
       emissive: 0x00d4ff,
@@ -779,8 +808,9 @@ export class SceneManager {
   private updateCrowdPose(dt: number): void {
     const cheer = this.crowdCheerTimer > 0;
     if (cheer) this.crowdCheerTimer = Math.max(0, this.crowdCheerTimer - dt);
-    const bounceAmp = cheer ? 0.28 : 0.05;
-    const bounceFreq = cheer ? 11.0 : 2.6;
+    const excited = cheer || this.feverLevel > 0;
+    const bounceAmp = cheer ? 0.28 : this.feverLevel >= 2 ? 0.22 : this.feverLevel === 1 ? 0.15 : 0.05;
+    const bounceFreq = cheer ? 11.0 : this.feverLevel >= 2 ? 9.5 : this.feverLevel === 1 ? 6.8 : 2.6;
 
     for (let i = 0; i < this.crowdCount; i++) {
       const bp = this.crowdBasePos[i];
@@ -841,12 +871,12 @@ export class SceneManager {
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdEyeMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
 
-      const wave = Math.sin(this.elapsed * (cheer ? 14 : 3.2) + phase);
-      const armRaiseL = cheer ? 2.45 + wave * 0.35 : 0.25 + wave * 0.16;
-      const armRaiseR = cheer ? 2.45 - wave * 0.35 : this.crowdHasStick[i] ? 1.85 + wave * 0.5 : 0.25 - wave * 0.16;
+      const wave = Math.sin(this.elapsed * (excited ? (this.feverLevel >= 2 ? 15 : 12.5) : 3.2) + phase);
+      const armRaiseL = excited ? 2.45 + wave * 0.35 : 0.25 + wave * 0.16;
+      const armRaiseR = excited ? 2.45 - wave * 0.35 : this.crowdHasStick[i] ? 1.85 + wave * 0.5 : 0.25 - wave * 0.16;
 
       const lx = -0.24 - Math.sin(armRaiseL) * 0.08;
-      const ly = 0.36 + (cheer ? 0.16 : 0.0) - Math.cos(armRaiseL) * 0.08;
+      const ly = 0.36 + (excited ? 0.16 : 0.0) - Math.cos(armRaiseL) * 0.08;
       this._cPos.set(lx, ly, 0.03);
       this._cEuler.set(0, 0, -armRaiseL);
       this._cQuat.setFromEuler(this._cEuler);
@@ -1358,6 +1388,86 @@ export class SceneManager {
     this.crowdCheerTimer = Math.max(this.crowdCheerTimer, duration);
   }
 
+  public setCourtTheme(theme: CourtThemeId): void {
+    if (this.courtTheme === theme && this.courtTextures[theme]) return;
+    this.courtTheme = theme;
+    if (!this.courtTextures[theme]) {
+      this.courtTextures[theme] = this.createCourtTexture(theme);
+    }
+    this.floorMat.map = this.courtTextures[theme]!;
+    this.floorMat.needsUpdate = true;
+
+    const cfg =
+      theme === 'ice'
+        ? {
+            bg: 0x0a1e33,
+            outer: 0x081a2c,
+            wall: 0x163858,
+            hemiSky: 0xe0f2fe,
+            hemiGnd: 0x0c4a6e,
+            key: 0xf0f9ff,
+            rimL: 0x67e8f9,
+            rimR: 0x38bdf8,
+            neon: [0x67e8f9, 0x38bdf8] as [number, number],
+            sticks: [0x7dd3fc, 0xe0f2fe] as [number, number],
+          }
+        : theme === 'volcano'
+          ? {
+              bg: 0x1f0d10,
+              outer: 0x180a0c,
+              wall: 0x3f1d1d,
+              hemiSky: 0xffedd5,
+              hemiGnd: 0x450a0a,
+              key: 0xfff1dc,
+              rimL: 0xf97316,
+              rimR: 0xef4444,
+              neon: [0xf97316, 0xfacc15] as [number, number],
+              sticks: [0xfb923c, 0xfde047] as [number, number],
+            }
+          : {
+              bg: 0x132238,
+              outer: 0x0f1f33,
+              wall: 0x1e334f,
+              hemiSky: 0xdbeafe,
+              hemiGnd: 0x0f172a,
+              key: 0xfff7ed,
+              rimL: 0x38bdf8,
+              rimR: 0xfb923c,
+              neon: [0x00d4ff, 0xf55b00] as [number, number],
+              sticks: [0x00d4ff, 0xf55b00] as [number, number],
+            };
+
+    this.scene.background = new THREE.Color(cfg.bg);
+    this.scene.fog = new THREE.FogExp2(cfg.bg, 0.011);
+    this.outerFloorMat.color.setHex(cfg.outer);
+    this.wallMat.color.setHex(cfg.wall);
+    this.hemiLight.color.setHex(cfg.hemiSky);
+    this.hemiLight.groundColor.setHex(cfg.hemiGnd);
+    this.keyLight.color.setHex(cfg.key);
+    this.rimLightL.color.setHex(cfg.rimL);
+    this.rimLightR.color.setHex(cfg.rimR);
+    this.neonBaseColors = cfg.neon;
+
+    const col = new THREE.Color();
+    for (let i = 0; i < this.crowdCount; i++) {
+      const bp = this.crowdBasePos[i];
+      col.setHex(cfg.sticks[bp.x < 0 ? 1 : 0]);
+      this.crowdStickMesh.setColorAt(i, col);
+    }
+    if (this.crowdStickMesh.instanceColor) {
+      this.crowdStickMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public setFeverLevel(level: 0 | 1 | 2): void {
+    this.feverLevel = level;
+  }
+
+  public setCourtEventVisual(ev: CourtEventType, windDir: -1 | 0 | 1 = 0): void {
+    this.activeEvent = ev;
+    this.activeWindDir = windDir;
+  }
+
   public setAimMarker(idx: 0 | 1, visible: boolean, x = 0, z = 0, _playerX?: number, _playerZ?: number): void {
     const m = this.aimMarkers[idx];
     const zone = this.aimZones[idx];
@@ -1861,9 +1971,46 @@ export class SceneManager {
   public update(dt: number): void {
     this.elapsed += dt;
 
-    const glow = 1.45 + Math.sin(this.elapsed * 2.8) * 0.35;
-    for (const mat of this.neonStrips) {
+    const pulseFreq = this.feverLevel >= 2 ? 12.0 : this.feverLevel === 1 ? 7.5 : 2.8;
+    const pulseAmp = this.feverLevel >= 2 ? 0.9 : this.feverLevel === 1 ? 0.65 : 0.35;
+    const glow = (this.feverLevel > 0 ? 1.85 : 1.45) + Math.sin(this.elapsed * pulseFreq) * pulseAmp;
+    for (let i = 0; i < this.neonStrips.length; i++) {
+      const mat = this.neonStrips[i];
+      const baseHex =
+        this.activeEvent === 'double_point'
+          ? 0xfacc15
+          : this.activeEvent === 'low_gravity'
+            ? 0xc084fc
+            : this.neonBaseColors[i % 2];
+      mat.emissive.setHex(baseHex);
+      mat.color.setHex(baseHex);
       mat.emissiveIntensity = glow;
+    }
+
+    if (this.activeEvent === 'crosswind' && this.activeWindDir !== 0) {
+      this.windParticleAccum += dt;
+      if (this.windParticleAccum >= 0.085) {
+        this.windParticleAccum = 0;
+        const p = this.particlePool.find((it) => !it.active);
+        if (p) {
+          p.active = true;
+          p.life = 0;
+          p.maxLife = 0.72;
+          p.gravity = 0;
+          p.expand = false;
+          p.scale0 = 0.85;
+          p.baseOpacity = 0.68;
+          p.mesh.visible = true;
+          p.mesh.position.set(
+            -this.activeWindDir * 7.5,
+            0.7 + Math.random() * 2.8,
+            (Math.random() - 0.5) * 14,
+          );
+          p.vel.set(this.activeWindDir * 15, (Math.random() - 0.5) * 0.6, 0);
+          (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xbae6fd);
+          (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.baseOpacity;
+        }
+      }
     }
 
     if (this.netRippleAmp > 0.005) {

@@ -708,13 +708,23 @@ export class InputManager {
               st.motionLastGesture = 'ult';
               swingTrigger = { side: 'dual', depth: 1.0, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
             } else if (st.motionPeakVert >= st.motionPeakHoriz * 0.88) {
-              const norm = Math.max(0, Math.min(1, (st.motionPeakVert - thresh) / (thresh * 2.0)));
-              const depth = Math.max(0.66, Math.min(1.0, 0.66 + norm * 0.34));
+              const powerNormV = Math.max(0, Math.min(1, (st.motionPeakVert - thresh) / (thresh * 2.2)));
+              const depth =
+                powerNormV < 0.35
+                  ? 0.38 + (powerNormV / 0.35) * 0.2
+                  : 0.8 + ((powerNormV - 0.35) / 0.65) * 0.2;
               st.motionLastGesture = 'vert';
               swingTrigger = { side: 'right', depth, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
             } else {
+              const powerNormH = Math.max(0, Math.min(1, (st.motionPeakHoriz - thresh) / (thresh * 2.2)));
               st.motionLastGesture = 'horiz';
-              swingTrigger = { side: 'left', depth: 0.54, fromMotion: true, fromPeakSample: false, atMs: st.motionPendingAtMs };
+              swingTrigger = {
+                side: 'left',
+                depth: Math.max(0.42, Math.min(0.9, 0.42 + powerNormH * 0.48)),
+                fromMotion: true,
+                fromPeakSample: false,
+                atMs: st.motionPendingAtMs,
+              };
             }
           }
         } else if (rawOver && !st.motionNeedRearm) {

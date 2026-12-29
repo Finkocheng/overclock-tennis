@@ -244,4 +244,26 @@ export class AudioEngine {
       this.tone(n, n, 0.22, 'triangle', 0.2, i * 0.1);
     });
   }
+
+  public playFeverBeat(level: 1 | 2): void {
+    this.tone(115, 42, 0.11, 'sine', level >= 2 ? 0.095 : 0.075, 0);
+    this.noiseBurst(0.038, level >= 2 ? 0.042 : 0.025, 7200, 1.4, 0.005);
+  }
+
+  public playSynergyUnlock(): void {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((n, i) => {
+      this.tone(n, n * 1.02, 0.2, 'triangle', 0.17, i * 0.065);
+    });
+  }
+
+  public playCourtEvent(): void {
+    this.tone(260, 520, 0.24, 'sawtooth', 0.09, 0);
+    this.tone(880, 1174.66, 0.28, 'sine', 0.15, 0.16);
+  }
+
+  public playNetClip(): void {
+    this.tone(420, 280, 0.085, 'triangle', 0.12, 0);
+    this.noiseBurst(0.04, 0.06, 2200, 1.8, 0);
+  }
 }

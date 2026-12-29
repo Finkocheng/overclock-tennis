@@ -45,7 +45,99 @@ export interface EnergyPopItem {
 }
 
 export type PlayMode = '1p' | '2p';
-export type Ruleset = 'classic' | 'chaos';
+export type Ruleset = 'classic' | 'chaos' | 'endless';
+export type CourtThemeId = 'neon' | 'ice' | 'volcano';
+export const COURT_THEME_META: Record<CourtThemeId, { name: string; shortName: string; accent: string }> = {
+  neon: { name: '霓虹超频馆', shortName: '霓虹馆', accent: '#00d4ff' },
+  ice: { name: '极寒冰馆', shortName: '极寒馆', accent: '#38bdf8' },
+  volcano: { name: '烈焰火山', shortName: '火山馆', accent: '#f97316' },
+};
+export const COURT_THEME_ORDER: CourtThemeId[] = ['neon', 'ice', 'volcano'];
+
+export type CourtEventType = 'none' | 'double_point' | 'crosswind' | 'low_gravity';
+export interface CourtEventSpec {
+  id: Exclude<CourtEventType, 'none'>;
+  name: string;
+  desc: string;
+  color: string;
+}
+export const COURT_EVENTS: Record<Exclude<CourtEventType, 'none'>, CourtEventSpec> = {
+  double_point: { id: 'double_point', name: '黄金双倍球', desc: '本球胜者直接 +2 分！', color: '#facc15' },
+  crosswind: { id: 'crosswind', name: '横风乱流', desc: '强横风把所有球吹出大拐弯！', color: '#38bdf8' },
+  low_gravity: { id: 'low_gravity', name: '低重力月球场', desc: '球飞得更慢、弹得超高，空战乱斗！', color: '#c084fc' },
+};
+
+export type SynergyId = 'ice_fire' | 'bullet_hell' | 'infinite_ult' | 'iron_parry';
+export interface SynergySpec {
+  id: SynergyId;
+  name: string;
+  desc: string;
+  color: string;
+  requiredGroups: ChipId[][];
+}
+export const SYNERGIES: Record<SynergyId, SynergySpec> = {
+  ice_fire: {
+    id: 'ice_fire',
+    name: '冰火碰碰车',
+    desc: '熔岩地雷炸中目标弹飞更狠，还会附加冰面打滑失衡！',
+    color: '#f97316',
+    requiredGroups: [['all_frost'], ['magma_mine']],
+  },
+  bullet_hell: {
+    id: 'bullet_hell',
+    name: '弹幕地狱',
+    desc: '连环三连发额外带 1 颗假分身球，第 3 球自动隐身突袭！',
+    color: '#c084fc',
+    requiredGroups: [['triple_ball'], ['ghost_ball', 'holo_decoy']],
+  },
+  infinite_ult: {
+    id: 'infinite_ult',
+    name: '无限对波',
+    desc: '放完大招多返 20% 能量，全场所有击球攒能再提速 20%！',
+    color: '#ec4899',
+    requiredGroups: [['turbo_charge'], ['ult_echo', 'energy_siphon']],
+  },
+  iron_parry: {
+    id: 'iron_parry',
+    name: '打铁之神',
+    desc: '弹反判定更宽，弹反成功直接满能，反杀球速再飙升！',
+    color: '#eab308',
+    requiredGroups: [['parry_master'], ['giant_racket', 'chrono_save']],
+  },
+};
+export const SYNERGY_ORDER: SynergyId[] = ['ice_fire', 'bullet_hell', 'infinite_ult', 'iron_parry'];
+
+export function getActiveSynergies(chips: readonly ChipId[]): SynergyId[] {
+  const out: SynergyId[] = [];
+  for (const sid of SYNERGY_ORDER) {
+    const spec = SYNERGIES[sid];
+    const ok = spec.requiredGroups.every((grp) => grp.some((cid) => chips.includes(cid)));
+    if (ok) out.push(sid);
+  }
+  return out;
+}
+
+export function getCardSynergyHint(
+  owned: readonly ChipId[],
+  candidate: ChipId,
+): { id: SynergyId; name: string; completes: boolean; color: string } | null {
+  const before = getActiveSynergies(owned);
+  const after = getActiveSynergies([...owned, candidate]);
+  for (const sid of after) {
+    if (!before.includes(sid)) {
+      const spec = SYNERGIES[sid];
+      return { id: sid, name: spec.name, completes: true, color: spec.color };
+    }
+  }
+  for (const sid of SYNERGY_ORDER) {
+    if (before.includes(sid)) continue;
+    const spec = SYNERGIES[sid];
+    if (spec.requiredGroups.some((grp) => grp.includes(candidate))) {
+      return { id: sid, name: spec.name, completes: false, color: spec.color };
+    }
+  }
+  return null;
+}
 export type ControlMode = 'stick' | 'motion';
 export type CharacterId = 'penguin' | 'lion' | 'mecha';
 export type AiDifficulty = 'novice' | 'pro' | 'overclock';
@@ -253,9 +345,9 @@ export const CHIPS: Record<ChipId, ChipSpec> = {
   },
   triple_ball: {
     id: 'triple_ball',
-    name: '多球齐发',
+    name: '连环三连发',
     rarity: 'prismatic',
-    desc: '重扣一下飞出 3 颗真球，对手漏接任意一颗就直接丢分。',
+    desc: '每分限 1 次：重扣每隔半秒连射 3 颗球，前 2 颗接中即击碎回能，对手漏满 2 颗直接得分。',
     color: '#c084fc',
   },
   trigger_overload: {
@@ -540,6 +632,7 @@ export interface PlayerRuntimeHUD {
   parryProgress?: number; // 0 ~ 1
   chips: ChipId[];
   chipStacks?: Partial<Record<ChipId, number>>;
+  synergies?: SynergyId[];
   controlMode: ControlMode;
   motionSensitivity: number;
   ready: boolean;
@@ -559,10 +652,28 @@ export interface CalloutState {
   duration: number;
 }
 
+export interface MatchStatsSummary {
+  maxRally: number;
+  maxSpeedKmh: number;
+  parryCount: [number, number];
+  ultHits: [number, number];
+  smashCount: [number, number];
+  grade: 'S+' | 'S' | 'A' | 'B';
+  gradeTitle: string;
+  isNewRecord: boolean;
+  bestMaxRally: number;
+  bestMaxSpeedKmh: number;
+  bestEndlessScore: number;
+  endlessScore: number;
+  endlessRallies: number;
+  endlessWave: number;
+  synergies: [SynergyId[], SynergyId[]];
+}
+
 export interface GameHUDState {
   screen: ScreenMode;
   onboardingCursor: 0 | 1;
-  homeCursor: 0 | 1 | 2;
+  homeCursor: 0 | 1 | 2 | 3;
   playMode: PlayMode;
   ruleset: Ruleset;
   targetScore: number;
@@ -594,6 +705,18 @@ export interface GameHUDState {
   chipRerollsLeft?: [number, number];
   chipComebackTier?: [0 | 1 | 2, 0 | 1 | 2];
   chronoActive?: boolean;
+  courtTheme?: CourtThemeId;
+  courtEvent?: CourtEventType;
+  courtWindDir?: -1 | 0 | 1;
+  lastSpeedKmh?: number;
+  lastSpeedHot?: boolean;
+  lastSpeedSeq?: number;
+  feverLevel?: 0 | 1 | 2;
+  endlessLives?: number;
+  endlessScore?: number;
+  endlessWave?: number;
+  endlessRallies?: number;
+  matchStats?: MatchStatsSummary | null;
   players: [PlayerRuntimeHUD, PlayerRuntimeHUD];
   connectedGamepads: number;
   modelsLoaded: Record<CharacterId, boolean>;

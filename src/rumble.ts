@@ -1,11 +1,14 @@
-// 仅调用标准 dual-rumble 握把双马达接口，内置 35ms 下发节流队列与 6 套震动包络预设
+// 仅调用标准 dual-rumble 握把双马达接口，内置 35ms 下发节流队列与 9 套震动包络预设
 export type RumblePreset =
   | 'lightTap'
   | 'heavySmash'
   | 'iceCrackle'
   | 'engineRev'
   | 'laserPulse'
-  | 'blockImpact';
+  | 'blockImpact'
+  | 'iceSlide'
+  | 'bombHeartbeat'
+  | 'parryResonance';
 
 interface RumbleStep {
   delayMs: number;
@@ -40,6 +43,16 @@ const PRESETS: Record<RumblePreset, RumbleStep[]> = {
   blockImpact: [
     { delayMs: 0, durationMs: 160, strong: 1.0, weak: 0.92 },
     { delayMs: 165, durationMs: 90, strong: 0.48, weak: 0.55 },
+  ],
+  iceSlide: [{ delayMs: 0, durationMs: 42, strong: 0.06, weak: 0.44 }],
+  bombHeartbeat: [
+    { delayMs: 0, durationMs: 48, strong: 0.48, weak: 0.16 },
+    { delayMs: 90, durationMs: 65, strong: 0.78, weak: 0.30 },
+  ],
+  parryResonance: [
+    { delayMs: 0, durationMs: 110, strong: 1.0, weak: 0.95 },
+    { delayMs: 115, durationMs: 70, strong: 0.48, weak: 0.85 },
+    { delayMs: 195, durationMs: 65, strong: 0.18, weak: 0.55 },
   ],
 };
 

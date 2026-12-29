@@ -28,6 +28,9 @@ export interface BallShotParams {
   gravityDrop?: boolean;
   isDecoy?: boolean;
   plantMine?: boolean;
+  lowGravity?: boolean;
+  windCurve?: number;
+  burstRole?: 'none' | 'shatter' | 'final';
 }
 
 interface TrailStyle {
@@ -104,6 +107,8 @@ export class TennisBall {
   public isDecoy = false;
   public plantMine = false;
   public frostBig = false;
+  public lowGravity = false;
+  public burstRole: 'none' | 'shatter' | 'final' = 'none';
 
   public bounceCount = 0;
   public crossedNet = false;
@@ -448,7 +453,7 @@ export class TennisBall {
 
     this.duration = Math.max(0.32, params.duration);
     this.arcHeight = params.arcHeight;
-    this.curveX = params.curveX ?? 0;
+    this.curveX = (params.curveX ?? 0) + (params.windCurve ?? 0);
     this.flightTime = 0;
     this.lastHitter = params.lastHitter;
     this.special = params.special;
@@ -462,6 +467,8 @@ export class TennisBall {
     this.gravityDrop = !!params.gravityDrop && !params.isDecoy;
     this.isDecoy = !!params.isDecoy;
     this.plantMine = !!params.plantMine && !params.isDecoy;
+    this.lowGravity = !!params.lowGravity;
+    this.burstRole = params.burstRole ?? 'none';
     this.frostBig = false;
 
     this.mesh.position.copy(this.position);
@@ -530,6 +537,13 @@ export class TennisBall {
       coreMat.opacity = 0.78;
       glowMat.color.setHex(0xc084fc);
       glowMat.opacity = 0.36;
+    } else if (this.burstRole === 'shatter') {
+      this.mesh.scale.setScalar(1.16);
+      coreMat.color.setHex(0xf5d0fe);
+      coreMat.emissive.setHex(0xd946ef);
+      coreMat.emissiveIntensity = 1.9;
+      glowMat.color.setHex(0xf0abfc);
+      glowMat.opacity = 0.45;
     } else if (this.special === 'laser_ult') {
       this.mesh.scale.setScalar(1.9);
       coreMat.color.setHex(0x67e8f9);
@@ -709,20 +723,22 @@ export class TennisBall {
           const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
           const dx = (this.targetPos.x - this.startPos.x) / this.duration;
           const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
+          const bounceVy = this.gravityDrop ? 2.05 : this.lowGravity ? 6.2 : this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2;
+          const forwardScale = this.gravityDrop ? 0.65 : this.lowGravity ? 0.86 : 1.0;
           this.vel.set(
             dx * 0.65,
-            this.gravityDrop ? 2.05 : this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2,
-            dirZ * Math.max(this.gravityDrop ? 4.0 : 6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul * (this.gravityDrop ? 0.65 : 1.0)),
+            bounceVy,
+            dirZ * Math.max(this.gravityDrop ? 4.0 : 6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul * forwardScale),
           );
         }
       }
     } else {
       // 第一次落地后的自然弹跳（二次落地判丢分）
-      this.vel.y -= 14.5 * dt;
+      this.vel.y -= (this.lowGravity ? 6.8 : 14.5) * dt;
       this.position.addScaledVector(this.vel, dt);
       if (this.position.y <= 0.24 && this.vel.y < 0) {
         this.position.y = 0.24;
-        this.vel.y = Math.abs(this.vel.y) * 0.52;
+        this.vel.y = Math.abs(this.vel.y) * (this.lowGravity ? 0.68 : 0.52);
         this.bounceCount++;
         events.bounced = true;
       }
