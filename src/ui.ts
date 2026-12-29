@@ -144,7 +144,7 @@ export class UIManager {
   private computeStructKey(state: GameHUDState): string {
     const p0 = state.players[0];
     const p1 = state.players[1];
-    const modelsKey = `${state.modelsLoaded.penguin ? 1 : 0}${state.modelsLoaded.lion ? 1 : 0}${state.modelsLoaded.mecha ? 1 : 0}`;
+    const modelsKey = CHARACTER_ORDER.map((cid) => (state.modelsLoaded[cid] ? '1' : '0')).join('');
     if (state.screen === 'onboarding') {
       return `onboarding|${state.muted ? 1 : 0}|${state.onboardingCursor}`;
     }
@@ -365,7 +365,7 @@ export class UIManager {
                   </div>
                   <div class="calib-rule">自动跑位 · 左右切削 · 上下扣杀 · 按住 RT/ZR 甩放必杀 · A 跳过/归零 · ←→ 调灵敏度(${p.motionSensitivity.toFixed(1)}×)</div>
                   <div class="calib-rule" style="color:#64748b">首次连接 NS 原生陀螺仪需点一次浏览器授权，配对后下次自动重连</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.1]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.2]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -476,7 +476,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.1]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.2]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -852,6 +852,7 @@ export class UIManager {
           const sec = (p.debuffTimer ?? 0).toFixed(1);
           if (dt === 'frozen') msg.textContent = `❄ 遭到冰冻 ${sec}s · 狂晃左摇杆可提前震碎`;
           else if (dt === 'burn') msg.textContent = `🔥 烈焰灼烧 ${sec}s · 移速大幅降低`;
+          else if (dt === 'slime') msg.textContent = `🟢 粘液糊脸 ${sec}s · 移速骤降`;
           else msg.textContent = `⚡ 高压感电 ${sec}s · 麻痹脱拍`;
         }
       } else {

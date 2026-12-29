@@ -8,7 +8,10 @@ export type BallSpecialType =
   | 'ice_ult'
   | 'meteor_ult'
   | 'laser_ult'
-  | 'golden_smash';
+  | 'golden_smash'
+  | 'frog_bounce'
+  | 'frog_ult'
+  | 'whale_ult';
 
 export interface BallShotParams {
   start: THREE.Vector3;
@@ -31,6 +34,8 @@ export interface BallShotParams {
   lowGravity?: boolean;
   windCurve?: number;
   burstRole?: 'none' | 'shatter' | 'final';
+  frogUlt?: boolean;
+  whaleUlt?: boolean;
 }
 
 interface TrailStyle {
@@ -109,6 +114,11 @@ export class TennisBall {
   public frostBig = false;
   public lowGravity = false;
   public burstRole: 'none' | 'shatter' | 'final' = 'none';
+  public frogUlt = false;
+  public frogAccelDone = false;
+  public whaleUlt = false;
+  public whaleHoverDone = false;
+  public whaleHoverTimer = 0;
 
   public bounceCount = 0;
   public crossedNet = false;
@@ -301,6 +311,15 @@ export class TennisBall {
     if (this.special === 'meteor_ult') {
       return { headColor: 0xfef08a, tailColor: 0xea580c, width: 0.34, opacity: 0.9, zigzag: 0 };
     }
+    if (this.special === 'frog_ult') {
+      return { headColor: 0xd9f99d, tailColor: 0x22c55e, width: 0.32, opacity: 0.9, zigzag: 0.06 };
+    }
+    if (this.special === 'frog_bounce') {
+      return { headColor: 0xfef08a, tailColor: 0x4ade80, width: 0.22, opacity: 0.84, zigzag: 0 };
+    }
+    if (this.special === 'whale_ult') {
+      return { headColor: 0xe0f2fe, tailColor: 0x2563eb, width: 0.34, opacity: 0.92, zigzag: 0.14 };
+    }
     if (this.special === 'golden_smash') {
       return { headColor: 0xffffff, tailColor: 0xfacc15, width: 0.26, opacity: 0.88, zigzag: 0 };
     }
@@ -469,6 +488,11 @@ export class TennisBall {
     this.plantMine = !!params.plantMine && !params.isDecoy;
     this.lowGravity = !!params.lowGravity;
     this.burstRole = params.burstRole ?? 'none';
+    this.frogUlt = !!params.frogUlt || params.special === 'frog_ult';
+    this.frogAccelDone = false;
+    this.whaleUlt = !!params.whaleUlt || params.special === 'whale_ult';
+    this.whaleHoverDone = false;
+    this.whaleHoverTimer = 0;
     this.frostBig = false;
 
     this.mesh.position.copy(this.position);
@@ -565,6 +589,27 @@ export class TennisBall {
       coreMat.emissiveIntensity = 2.6;
       glowMat.color.setHex(0xef4444);
       glowMat.opacity = 0.55;
+    } else if (this.special === 'frog_ult') {
+      this.mesh.scale.setScalar(1.75);
+      coreMat.color.setHex(0xbef264);
+      coreMat.emissive.setHex(0x22c55e);
+      coreMat.emissiveIntensity = 2.1;
+      glowMat.color.setHex(0x4ade80);
+      glowMat.opacity = 0.52;
+    } else if (this.special === 'frog_bounce') {
+      this.mesh.scale.setScalar(1.16);
+      coreMat.color.setHex(0xfef08a);
+      coreMat.emissive.setHex(0x22c55e);
+      coreMat.emissiveIntensity = 1.45;
+      glowMat.color.setHex(0x4ade80);
+      glowMat.opacity = 0.36;
+    } else if (this.special === 'whale_ult') {
+      this.mesh.scale.setScalar(1.85);
+      coreMat.color.setHex(0x93c5fd);
+      coreMat.emissive.setHex(0x2563eb);
+      coreMat.emissiveIntensity = 2.5;
+      glowMat.color.setHex(0x3b82f6);
+      glowMat.opacity = 0.55;
     } else if (this.special === 'ice_slice') {
       this.mesh.scale.setScalar(1.12);
       coreMat.color.setHex(0xe0f2fe);
@@ -628,6 +673,8 @@ export class TennisBall {
     outBackLine: boolean;
     bombTick: 'normal' | 'urgent' | null;
     bombExploded: boolean;
+    frogAccelCrossed: boolean;
+    whaleLockTrigger: boolean;
   } {
     const events = {
       bounced: false,
@@ -638,6 +685,8 @@ export class TennisBall {
       outBackLine: false,
       bombTick: null as 'normal' | 'urgent' | null,
       bombExploded: false,
+      frogAccelCrossed: false,
+      whaleLockTrigger: false,
     };
 
     if (!this.active) {
@@ -677,7 +726,32 @@ export class TennisBall {
         events.outBackLine = true;
       }
     } else if (!this.postBounce) {
-      this.flightTime += dt;
+      let stepDt = dt;
+      if (this.frogUlt) {
+        const preT = this.flightTime / this.duration;
+        if (preT < 0.48) {
+          stepDt = dt * 0.44;
+        } else {
+          if (!this.frogAccelDone) {
+            this.frogAccelDone = true;
+            events.frogAccelCrossed = true;
+          }
+          stepDt = dt * 2.35;
+        }
+      } else if (this.whaleUlt) {
+        const preT = this.flightTime / this.duration;
+        if (preT >= 0.5 && !this.whaleHoverDone) {
+          this.whaleHoverTimer += dt;
+          stepDt = 0;
+          if (this.whaleHoverTimer >= 0.35) {
+            this.whaleHoverDone = true;
+            events.whaleLockTrigger = true;
+          }
+        } else if (this.whaleHoverDone) {
+          stepDt = dt * 2.4;
+        }
+      }
+      this.flightTime += stepDt;
       const t = Math.min(1, this.flightTime / this.duration);
       const x = THREE.MathUtils.lerp(this.startPos.x, this.targetPos.x, t) + Math.sin(t * Math.PI) * this.curveX;
       const z = THREE.MathUtils.lerp(this.startPos.z, this.targetPos.z, t);
@@ -723,7 +797,18 @@ export class TennisBall {
           const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
           const dx = (this.targetPos.x - this.startPos.x) / this.duration;
           const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
-          const bounceVy = this.gravityDrop ? 2.05 : this.lowGravity ? 6.2 : this.special === 'meteor_ult' ? 4.4 : this.fromBlock ? 4.8 : 4.2;
+          const bounceVy =
+            this.gravityDrop
+              ? 2.05
+              : this.special === 'frog_bounce'
+                ? 6.45
+                : this.lowGravity
+                  ? 6.2
+                  : this.special === 'meteor_ult'
+                    ? 4.4
+                    : this.fromBlock
+                      ? 4.8
+                      : 4.2;
           const forwardScale = this.gravityDrop ? 0.65 : this.lowGravity ? 0.86 : 1.0;
           this.vel.set(
             dx * 0.65,

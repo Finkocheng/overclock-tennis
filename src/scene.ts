@@ -196,6 +196,7 @@ export class SceneManager {
   private parryOuterRing!: THREE.Mesh;
   private parrySweetRing!: THREE.Mesh;
   private parryCoreDisc!: THREE.Mesh;
+  private whalePredictRings: [THREE.Group, THREE.Group];
 
   private elapsed = 0;
 
@@ -233,6 +234,7 @@ export class SceneManager {
     this.aimMarkers = [this.createAimMarker(0x00d4ff), this.createAimMarker(0xf55b00)];
     this.aimZones = [this.createAimZone2D(0x00d4ff, -1), this.createAimZone2D(0xf55b00, 1)];
     this.aimBeams = [this.createAimBeam(0x00d4ff), this.createAimBeam(0xf55b00)];
+    this.whalePredictRings = [this.createWhalePredictRing(), this.createWhalePredictRing()];
     this.scene.add(
       this.aimMarkers[0],
       this.aimMarkers[1],
@@ -240,6 +242,8 @@ export class SceneManager {
       this.aimZones[1].group,
       this.aimBeams[0],
       this.aimBeams[1],
+      this.whalePredictRings[0],
+      this.whalePredictRings[1],
     );
 
     this.buildIndicators();
@@ -1499,6 +1503,42 @@ export class SceneManager {
       this.meteorWarnRing.position.set(x, 0.06, z);
       const shrink = Math.max(0.28, 1.15 - progress * 0.85);
       this.meteorWarnRing.scale.set(shrink, 1, shrink);
+    }
+  }
+
+  private createWhalePredictRing(): THREE.Group {
+    const g = new THREE.Group();
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.18, 36),
+      new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+    g.add(outer);
+    const fill = new THREE.Mesh(
+      new THREE.CircleGeometry(0.95, 32),
+      new THREE.MeshBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    fill.rotation.x = -Math.PI / 2;
+    g.add(fill);
+    const cross = new THREE.Mesh(
+      new THREE.RingGeometry(0.22, 0.34, 24),
+      new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    cross.rotation.x = -Math.PI / 2;
+    cross.position.y = 0.01;
+    g.add(cross);
+    g.position.y = 0.055;
+    g.visible = false;
+    return g;
+  }
+
+  public setWhalePredictRing(idx: 0 | 1, visible: boolean, x = 0, z = 0): void {
+    const g = this.whalePredictRings[idx];
+    g.visible = visible;
+    if (visible) {
+      g.position.set(x, 0.055, z);
+      const s = 0.94 + Math.sin(this.elapsed * 10) * 0.07;
+      g.scale.set(s, 1, s);
     }
   }
 

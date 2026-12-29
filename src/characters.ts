@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { AnimStateKey, CHARACTERS, CharacterId, PlayerIndex } from './types';
+import { AnimStateKey, CHARACTER_ORDER, CHARACTERS, CharacterId, PlayerIndex } from './types';
 
 // 通用公开动作库（Mesh2Motion / Quaternius / Mixamo / 混元）Clip 名称模糊映射表
 const ANIM_ALIAS_MAP: Record<AnimStateKey, string[]> = {
@@ -29,6 +29,8 @@ const RACKET_REST_OFFSETS: Record<CharacterId, [number, number, number]> = {
   penguin: [0.42, 0.66, 0.16],
   lion: [0.48, 0.68, 0.24],
   mecha: [0.38, 0.56, 0.14],
+  frog: [0.44, 0.66, 0.16],
+  whale: [0.42, 0.62, 0.18],
 };
 
 // 骨骼挂拍（Socket_Racket_R）逐角色精细缩放与握点偏移
@@ -40,6 +42,8 @@ const GLB_SOCKET_RACKET_TUNE: Record<
   mecha: { scale: 0.72, offset: [-0.11, 0.04, 0.05], rot: [0.35, -0.15, 0.48] },
   lion: { scale: 0.68, offset: [-0.10, 0.02, 0.02], rot: [0.42, -0.22, 0.56] },
   penguin: { scale: 0.72, offset: [0.03, 0.025, 0.02], rot: [0.34, 0.08, -0.22] },
+  frog: { scale: 0.72, offset: [-0.03, 0.02, 0.04], rot: [0.22, -0.18, 0.56] },
+  whale: { scale: 0.74, offset: [-0.06, 0.03, 0.06], rot: [0.20, -0.22, 0.58] },
 };
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -300,6 +304,33 @@ function buildProceduralCharacter(charId: CharacterId): {
     sL.position.set(0, -0.27, 0.08);
     legL.add(sL);
     legR.add(sL.clone());
+  } else if (charId === 'frog') {
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 18), primaryMat);
+    torso.scale.set(1.05, 1.0, 0.92);
+    torso.castShadow = true;
+    torsoGroup.add(torso);
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 14), secondaryMat);
+    belly.position.set(0, -0.04, 0.2);
+    belly.scale.set(0.95, 1.0, 0.55);
+    torsoGroup.add(belly);
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.28 });
+    for (const side of [-1, 1]) {
+      const brow = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), eyeMat);
+      brow.position.set(side * 0.2, 0.28, 0.14);
+      head.add(brow);
+    }
+  } else if (charId === 'whale') {
+    const torso = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.78, 18), primaryMat);
+    torso.castShadow = true;
+    torsoGroup.add(torso);
+    const apron = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), secondaryMat);
+    apron.position.set(0, -0.04, 0.22);
+    apron.scale.set(0.9, 1.0, 0.5);
+    torsoGroup.add(apron);
+    const fin = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 10), primaryMat);
+    fin.position.set(0, -0.18, -0.34);
+    fin.rotation.x = -0.9;
+    torsoGroup.add(fin);
   } else {
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.66, 0.46), primaryMat);
     torso.castShadow = true;
@@ -586,6 +617,10 @@ export class CharacterRig {
   private chargeArcMesh: THREE.Mesh;
   private ultHaloMesh: THREE.Mesh;
   private magnetHaloMesh: THREE.Mesh;
+  private frogDiveHaloMesh: THREE.Mesh;
+  private diveLeanTimer = 0;
+  private diveLeanDirX = 0;
+  private diveLeanDirZ = 0;
   private aimArrowGroup: THREE.Group;
   private aimPointerGroup: THREE.Object3D | null = null;
   private ultPillar: ReturnType<typeof buildUltPillarGroup>;
@@ -654,6 +689,16 @@ export class CharacterRig {
     this.magnetHaloMesh.position.y = 0.04;
     this.magnetHaloMesh.visible = false;
     this.root.add(this.magnetHaloMesh);
+
+    // 奶蛙飞扑就绪绿色光环
+    this.frogDiveHaloMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.92, 1.12, 36),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.62, side: THREE.DoubleSide }),
+    );
+    this.frogDiveHaloMesh.rotation.x = -Math.PI / 2;
+    this.frogDiveHaloMesh.position.y = 0.042;
+    this.frogDiveHaloMesh.visible = false;
+    this.root.add(this.frogDiveHaloMesh);
 
     // 必杀聚能光柱 + 超频机甲全息瞄准框
     this.ultPillar = buildUltPillarGroup();
@@ -819,6 +864,7 @@ export class CharacterRig {
     this.modelContainer.add(this.proceduralParts.root);
     this.collectFlashMaterials(this.proceduralParts.root);
     this.magnetHaloMesh.visible = charId === 'mecha';
+    this.frogDiveHaloMesh.visible = charId === 'frog';
     this.ultPillar.outerMat.color.setHex(CHARACTERS[charId].accentColor);
     this.ultPillar.ringMat.color.setHex(CHARACTERS[charId].accentColor);
     this.setFpvBodyHidden(this.fpvBodyHidden);
@@ -973,6 +1019,17 @@ export class CharacterRig {
     return this.racketScaleTarget;
   }
 
+  public setFrogDiveReady(ready: boolean): void {
+    this.frogDiveHaloMesh.visible = this.charId === 'frog' && ready && !this.fpvBodyHidden;
+  }
+
+  public triggerDiveLunge(dx: number, dz: number): void {
+    const len = Math.max(0.01, Math.hypot(dx, dz));
+    this.diveLeanDirX = dx / len;
+    this.diveLeanDirZ = dz / len;
+    this.diveLeanTimer = 0.28;
+  }
+
   public updateVisuals(
     dt: number,
     moveLen: number,
@@ -1096,9 +1153,18 @@ export class CharacterRig {
     } else if (frozen) {
       this.modelContainer.position.x = Math.sin(this.elapsed * 42) * 0.025;
       this.modelContainer.position.y = 0;
+    } else if (this.diveLeanTimer > 0) {
+      this.diveLeanTimer = Math.max(0, this.diveLeanTimer - dt);
+      const t = Math.sin((this.diveLeanTimer / 0.28) * Math.PI);
+      this.modelContainer.position.x = 0;
+      this.modelContainer.position.y = t * 0.42;
+      this.modelContainer.rotation.z = -this.diveLeanDirX * t * 0.42;
+      this.modelContainer.rotation.x = this.diveLeanDirZ * t * 0.34;
     } else {
       this.modelContainer.position.x = 0;
       this.modelContainer.position.y = 0;
+      this.modelContainer.rotation.x = 0;
+      this.modelContainer.rotation.z = 0;
     }
 
     // 驱动 GLB 骨骼或程序化潮玩骨骼姿态
@@ -1388,6 +1454,8 @@ export class ModelRepository {
     penguin: false,
     lion: false,
     mecha: false,
+    frog: false,
+    whale: false,
   };
   private cache = new Map<CharacterId, { scene: THREE.Object3D; animations: THREE.AnimationClip[] }>();
 
@@ -1403,7 +1471,7 @@ export class ModelRepository {
       const manifest = (await resp.json()) as { models?: string[]; generatedAt?: string };
       const list = manifest.models ?? [];
       const ver = encodeURIComponent(manifest.generatedAt || String(Date.now()));
-      for (const charId of ['penguin', 'lion', 'mecha'] as CharacterId[]) {
+      for (const charId of CHARACTER_ORDER) {
         const filename = `${charId}.glb`;
         if (!list.includes(filename)) continue;
         this.loader.load(

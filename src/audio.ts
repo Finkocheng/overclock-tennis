@@ -266,4 +266,25 @@ export class AudioEngine {
     this.tone(420, 280, 0.085, 'triangle', 0.12, 0);
     this.noiseBurst(0.04, 0.06, 2200, 1.8, 0);
   }
+
+  public playFrogDive(): void {
+    this.tone(190, 490, 0.11, 'sine', 0.16, 0);
+    this.tone(490, 310, 0.09, 'triangle', 0.14, 0.09);
+    this.noiseBurst(0.09, 0.08, 900, 1.1, 0.02);
+  }
+
+  public playFrogUlt(): void {
+    this.tone(150, 240, 0.22, 'sine', 0.15, 0);
+    this.tone(300, 1200, 0.2, 'sawtooth', 0.11, 0.22);
+  }
+
+  public playWhalePredict(): void {
+    this.tone(880, 1320, 0.09, 'sine', 0.12, 0);
+  }
+
+  public playWhaleUlt(): void {
+    this.tone(110, 220, 0.26, 'sine', 0.16, 0);
+    this.tone(1046.5, 1046.5, 0.07, 'triangle', 0.12, 0.18);
+    this.tone(1396.9, 1396.9, 0.1, 'triangle', 0.13, 0.27);
+  }
 }

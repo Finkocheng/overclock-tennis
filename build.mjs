@@ -34,7 +34,7 @@ await build({
 });
 
 // 扫描 assets/models/ 里已就绪的外部 .glb 清单，避免网页对缺失文件发起 404 请求导致控制台报错
-const knownModels = ['penguin.glb', 'lion.glb', 'mecha.glb', 'racket_default.glb'];
+const knownModels = ['penguin.glb', 'lion.glb', 'mecha.glb', 'frog.glb', 'whale.glb', 'racket_default.glb'];
 const availableModels = knownModels.filter((name) => fs.existsSync(path.join(modelsDir, name)));
 const modelManifest = {
   models: availableModels,

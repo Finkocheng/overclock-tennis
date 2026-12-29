@@ -2,7 +2,9 @@
   "models": [
     "penguin.glb",
     "lion.glb",
-    "mecha.glb"
+    "mecha.glb",
+    "frog.glb",
+    "whale.glb"
   ],
-  "generatedAt": "2026-12-28T10:37:42.940Z"
+  "generatedAt": "2026-12-29T09:50:33.119Z"
 }

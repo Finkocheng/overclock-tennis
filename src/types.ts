@@ -140,7 +140,7 @@ export function getCardSynergyHint(
   return null;
 }
 export type ControlMode = 'stick' | 'motion';
-export type CharacterId = 'penguin' | 'lion' | 'mecha';
+export type CharacterId = 'penguin' | 'lion' | 'mecha' | 'frog' | 'whale';
 export type AiDifficulty = 'novice' | 'pro' | 'overclock';
 export type ChipRarity = 'silver' | 'gold' | 'prismatic';
 export type ChipId =
@@ -164,7 +164,7 @@ export type ChipId =
   | 'blink_dash';
 export type SwingSide = 'left' | 'right' | 'dual';
 export type PlayerIndex = 0 | 1;
-export type DebuffType = 'none' | 'frozen' | 'burn' | 'shock';
+export type DebuffType = 'none' | 'frozen' | 'burn' | 'shock' | 'slime';
 export type UltCinematicPhase = 'none' | 'intro' | 'channel' | 'release' | 'recover';
 
 export interface UltCinematicHUD {
@@ -323,9 +323,41 @@ export const CHARACTERS: Record<CharacterId, CharacterSpec> = {
     passiveDepthRange: null,
     moveSpeed: 7.3,
   },
+  frog: {
+    id: 'frog',
+    name: '奶蛙',
+    roleTag: '全图飞扑 · 变速偷袭',
+    primaryColor: 0xeab308,
+    secondaryColor: 0xfef9c3,
+    accentColor: 0x22c55e,
+    accentHex: '#22c55e',
+    passiveName: '蛙跃飞扑',
+    passiveShort: '球超出挥拍范围时按挥拍键腾空鱼跃扑救（冷却 2.5s），回球高弹变轨并 +30 能量',
+    ultName: '鼓腮偷袭·变速舌弹',
+    ultShort: '过网前极慢诱骗提前挥空，过网后暴加速贴脸轰杀；未精确反制将被粘液减速 2.5s',
+    sweetMultiplier: 1.0,
+    passiveDepthRange: null,
+    moveSpeed: 7.45,
+  },
+  whale: {
+    id: 'whale',
+    name: '鲸鱼姬',
+    roleTag: '深度预判 · 悬停急坠',
+    primaryColor: 0x2563eb,
+    secondaryColor: 0xdbeafe,
+    accentColor: 0x3b82f6,
+    accentHex: '#3b82f6',
+    passiveName: '深度预判',
+    passiveShort: '对手出手瞬间在我方地面亮出蓝色精确落点圈（无视隐身拐弯），圈内回击 +30 能量且球速 +12%',
+    ultName: '深海算力·悬停急坠',
+    ultShort: '球过网半空悬停扫描 0.35s 锁定反侧空档，化作深蓝数据流急坠爆破；未精确反制触发感电麻痹',
+    sweetMultiplier: 1.05,
+    passiveDepthRange: null,
+    moveSpeed: 7.25,
+  },
 };
 
-export const CHARACTER_ORDER: CharacterId[] = ['penguin', 'lion', 'mecha'];
+export const CHARACTER_ORDER: CharacterId[] = ['penguin', 'lion', 'mecha', 'frog', 'whale'];
 
 // 18 张海克斯强化卡（白银 3 / 黄金 9 / 棱彩 6，本局不重复）
 export interface ChipSpec {
@@ -641,6 +673,7 @@ export interface PlayerRuntimeHUD {
   ready: boolean;
   input: PlayerInputSnapshot;
   ultReady: boolean;
+  frogDiveReady?: boolean;
   statusTag: string;
   isAi: boolean;
 }
