@@ -146,6 +146,13 @@ interface FighterState {
   chronoTimer: number;
   diveCooldown: number;
   diveRecoverTimer: number;
+  diveFlightTimer: number;
+  diveFlightDur: number;
+  diveStartX: number;
+  diveStartZ: number;
+  diveEndX: number;
+  diveEndZ: number;
+  diveTrailAccum: number;
   slimeTimer: number;
   slimeParticleAccum: number;
   tripleBallUsedThisPoint: boolean;
@@ -400,6 +407,7 @@ export class GameController {
       if (!done && params.get('skipTutorial') !== '1') {
         this.screen = 'onboarding';
       }
+      this.applyHomeShowcasePose();
     }
 
     // 异步探测并热加载 assets/models/*.glb（无文件时自动保持潮玩程序化模型）
@@ -463,6 +471,13 @@ export class GameController {
       chronoTimer: 0,
       diveCooldown: 0,
       diveRecoverTimer: 0,
+      diveFlightTimer: 0,
+      diveFlightDur: 0.36,
+      diveStartX: 0,
+      diveStartZ: 0,
+      diveEndX: 0,
+      diveEndZ: 0,
+      diveTrailAccum: 0,
       slimeTimer: 0,
       slimeParticleAccum: 0,
       tripleBallUsedThisPoint: false,
@@ -508,7 +523,21 @@ export class GameController {
     this.clearBalls();
     this.sceneMgr.clearRoundDecals();
     this.resetFighterVisuals(false);
+    this.applyHomeShowcasePose();
     this.emitHud();
+  }
+
+  private applyHomeShowcasePose(): void {
+    // 首页 / 引导页：右侧左右错位双角色同台，绝不前后重合遮挡
+    this.players[0].rig.root.position.set(0.65, 0, 4.1);
+    this.players[0].rig.root.rotation.y = -0.22;
+    this.players[0].rig.setRacketScale(1.0);
+    this.players[0].rig.setAimArrow(false);
+
+    this.players[1].rig.root.position.set(3.15, 0, 2.55);
+    this.players[1].rig.root.rotation.y = -0.52;
+    this.players[1].rig.setRacketScale(1.0);
+    this.players[1].rig.setAimArrow(false);
   }
 
   public startTutorial(): void {
@@ -1118,6 +1147,8 @@ export class GameController {
       p.slimeParticleAccum = 0;
       p.diveCooldown = 0;
       p.diveRecoverTimer = 0;
+      p.diveFlightTimer = 0;
+      p.diveTrailAccum = 0;
       p.hitWallTimer = 0;
       p.parryWhiffTimer = 0;
       p.parryWindowActive = false;
@@ -1266,6 +1297,8 @@ export class GameController {
       p.slimeTimer = 0;
       p.slimeParticleAccum = 0;
       p.diveRecoverTimer = 0;
+      p.diveFlightTimer = 0;
+      p.diveTrailAccum = 0;
       p.tripleBallUsedThisPoint = false;
       p.iceRumbleCooldown = 0;
       p.statusTag = '';
@@ -1604,6 +1637,7 @@ export class GameController {
         p.rig.setAimArrow(false);
         p.rig.updateVisuals(rawDt, 0, null, 0, false, 0, false, false, false, false);
       }
+      this.sceneMgr.setBallTrackZ(null);
       this.sceneMgr.setAimMarker(0, false);
       this.sceneMgr.setAimMarker(1, false);
       this.sceneMgr.setParryWindowIndicator(false);
@@ -1620,6 +1654,7 @@ export class GameController {
     // 第三人称必杀特写全程保持双方完整 3D 角色可见
     this.players[0].rig.setFpvBodyHidden(false);
     this.players[1].rig.setFpvBodyHidden(false);
+    this.sceneMgr.setJumbotronVisible(this.screen === 'playing' || this.screen === 'home' || this.screen === 'onboarding');
     this.sceneMgr.renderFrame(isSplit, this.cam1, this.cam2);
 
     this.hudEmitAccum += rawDt;
@@ -1641,7 +1676,7 @@ export class GameController {
       }
       this.audio.unlock();
       this.toggleMute();
-      this.showBanner(this.audio.isMuted() ? '🔇 已静音' : '🔊 音效已开启', '#38bdf8', 0.9);
+      this.showBanner(this.audio.isMuted() ? '已静音' : '音效已开启', '#38bdf8', 0.9);
       return;
     }
 
@@ -3078,6 +3113,21 @@ export class GameController {
 
       p.diveCooldown = Math.max(0, p.diveCooldown - dt);
       p.diveRecoverTimer = Math.max(0, p.diveRecoverTimer - dt);
+      if (p.diveFlightTimer > 0) {
+        p.diveFlightTimer = Math.max(0, p.diveFlightTimer - dt);
+        const u = 1 - p.diveFlightTimer / Math.max(0.01, p.diveFlightDur);
+        const ease = 1 - (1 - u) * (1 - u);
+        p.x = THREE.MathUtils.lerp(p.diveStartX, p.diveEndX, ease);
+        p.z = THREE.MathUtils.lerp(p.diveStartZ, p.diveEndZ, ease);
+        p.diveTrailAccum += dt;
+        if (p.diveTrailAccum >= 0.032) {
+          p.diveTrailAccum = 0;
+          this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 0.72 + Math.sin(u * Math.PI) * 0.65, p.z), 0x4ade80, 2, 2.4, 0.78, -2.0);
+        }
+        if (p.diveFlightTimer <= 0) {
+          this.sceneMgr.spawnShockwave(new THREE.Vector3(p.x, 0.16, p.z), 0x22c55e, 1.7);
+        }
+      }
       if (p.slimeTimer > 0) {
         p.slimeTimer = Math.max(0, p.slimeTimer - dt);
         p.slimeParticleAccum += dt;
@@ -3088,8 +3138,13 @@ export class GameController {
       }
       p.rig.setFrogDiveReady(p.charId === 'frog' && p.diveCooldown <= 0);
 
-      // 鲸鱼姬被动「深度预判」：提前显示蓝色精确落点预测圈（无视隐身和拐弯）
-      if (p.charId === 'whale' && !this.waitingForServe) {
+      // 鲸鱼姬必杀锁定环 + 被动「深度预判」：提前显示蓝色精确落点预测圈（无视隐身和拐弯）
+      const lockedWhaleUlt = !this.waitingForServe
+        ? this.balls.find((b) => b.active && b.whaleUlt && (b.whaleHoverActive || b.whaleDiveActive) && !b.postBounce && b.lastHitter !== p.idx)
+        : undefined;
+      if (lockedWhaleUlt) {
+        this.sceneMgr.setWhalePredictRing(p.idx, true, lockedWhaleUlt.targetPos.x, lockedWhaleUlt.targetPos.z);
+      } else if (p.charId === 'whale' && !this.waitingForServe) {
         const predBall = this.balls.find((b) => b.active && !b.isDecoy && b.lastHitter !== p.idx && !b.postBounce && !b.linearMode && !this.isUltBall(b));
         if (predBall) {
           this.sceneMgr.setWhalePredictRing(p.idx, true, predBall.targetPos.x, predBall.targetPos.z);
@@ -3248,6 +3303,9 @@ export class GameController {
           };
         } else if (this.waitingForServe && this.serverIndex === p.idx && inp.buttonAPressed) {
           actionSwing = { side: 'right', depth: 0.62, fromMotion: false, isFreshEdge: true };
+        } else if (!this.waitingForServe && p.charId === 'frog' && p.diveCooldown <= 0 && inp.buttonAPressed) {
+          // 奶蛙一键主动飞扑（A 键 / Enter），摇杆与体感模式都可随时炫出腾空鱼跃扑救
+          this.triggerFrogActiveDive(p);
         } else if (!this.waitingForServe && inp.chargingSide && inp.chargingSide !== 'dual' && p.controlMode === 'stick') {
           // 一直捏着不松，到达甜区中心时自动按当前实时深度击出（但不自动反制必杀，必杀必须手动精确按压）
           const autoBall = this.balls.find((b) => {
@@ -3290,8 +3348,10 @@ export class GameController {
         }
       }
 
-      p.x += p.vx * dt;
-      p.z += p.vz * dt;
+      if (p.diveFlightTimer <= 0) {
+        p.x += p.vx * dt;
+        p.z += p.vz * dt;
+      }
 
       p.x = Math.max(-(HALF_W + 0.9), Math.min(HALF_W + 0.9, p.x));
       if (p.idx === 0) {
@@ -3628,32 +3688,17 @@ export class GameController {
       }
     }
 
-    // 奶蛙被动「蛙跃飞扑」：来球超出挥拍范围但在 3.2m 内时腾空鱼跃扑救（冷却 2.5s），回球高弹并 +30 能量
+    // 奶蛙被动「蛙跃飞扑」：1.35m~5.4m 远距或险球（已落地/低球）挥拍优先触发腾空鱼跃扑救（冷却 2.0s）
     let isFrogDive = false;
-    if (!candidate && p.charId === 'frog' && p.diveCooldown <= 0 && !this.waitingForServe) {
-      const diveRadius = Math.max(3.2, sr * 2.3);
+    if (p.charId === 'frog' && p.diveCooldown <= 0 && !this.waitingForServe) {
       const diveBall = this.balls.find((b) => {
         if (!b.active || b.isDecoy || this.isUltBall(b) || b.hitCooldown > 0 || b.lastHitter === p.idx) return false;
         const dist = Math.hypot(b.position.x - p.x, b.position.z - p.z);
-        return dist > sr && dist <= diveRadius && b.position.y <= 3.9;
+        const isDanger = b.bounceCount >= 1 || b.position.y <= 0.85;
+        return ((dist > 1.35 && dist <= 5.4) || (isDanger && dist <= 5.4)) && b.position.y <= 4.1;
       });
       if (diveBall) {
-        const dx = diveBall.position.x - p.x;
-        const dz = diveBall.position.z - p.z;
-        this.sceneMgr.spawnShockwave(new THREE.Vector3(p.x, 0.25, p.z), 0x22c55e, 2.1);
-        this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 0.45, p.z), 0xa3e635, 14, 5.2);
-        p.x = THREE.MathUtils.clamp(diveBall.position.x - Math.sign(dx || 1) * 0.32, -(HALF_W + 0.8), HALF_W + 0.8);
-        p.z =
-          p.idx === 0
-            ? THREE.MathUtils.clamp(diveBall.position.z, 1.25, HALF_L + 0.9)
-            : THREE.MathUtils.clamp(diveBall.position.z, -(HALF_L + 0.9), -1.25);
-        p.diveCooldown = 2.5;
-        p.diveRecoverTimer = 0.25;
-        p.rig.triggerDiveLunge(dx, dz);
-        p.rig.playAnim('Dive_MissHand', 0.34);
-        this.sceneMgr.spawnShockwave(new THREE.Vector3(p.x, 0.28, p.z), 0x4ade80, 1.9);
-        this.audio.playFrogDive();
-        this.rumble.trigger(p.lastInput.gamepadIndex, 'lightTap', 0.9);
+        this.launchFrogDive(p, diveBall);
         isFrogDive = true;
         candidate = diveBall;
       }
@@ -4066,7 +4111,9 @@ export class GameController {
       }
     }
 
-    p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.26);
+    if (!isFrogDive) {
+      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.26);
+    }
     const slashColor =
       special === 'golden_smash'
         ? 0xfacc15
@@ -4101,7 +4148,69 @@ export class GameController {
     );
   }
 
+  private launchFrogDive(p: FighterState, diveBall: TennisBall): void {
+    const dx = diveBall.position.x - p.x;
+    const dz = diveBall.position.z - p.z;
+    const endX = THREE.MathUtils.clamp(diveBall.position.x - Math.sign(dx || 1) * 0.28, -(HALF_W + 0.8), HALF_W + 0.8);
+    const endZ =
+      p.idx === 0
+        ? THREE.MathUtils.clamp(diveBall.position.z, 1.25, HALF_L + 0.9)
+        : THREE.MathUtils.clamp(diveBall.position.z, -(HALF_L + 0.9), -1.25);
+
+    this.sceneMgr.spawnShockwave(new THREE.Vector3(p.x, 0.22, p.z), 0x22c55e, 2.1);
+    this.sceneMgr.spawnBurst(new THREE.Vector3(p.x, 0.45, p.z), 0xa3e635, 16, 5.8);
+    p.diveStartX = p.x;
+    p.diveStartZ = p.z;
+    p.diveEndX = endX;
+    p.diveEndZ = endZ;
+    p.diveFlightDur = 0.36;
+    p.diveFlightTimer = 0.36;
+    p.diveTrailAccum = 0;
+    p.diveCooldown = 2.0;
+    p.diveRecoverTimer = 0.16;
+    p.rig.triggerDiveLunge(dx, dz);
+    p.rig.playAnim('Dive_MissHand', 0.46);
+    this.audio.playFrogDive();
+    this.rumble.trigger(p.lastInput.gamepadIndex, 'lightTap', 0.9);
+  }
+
+  private triggerFrogActiveDive(p: FighterState): void {
+    const diveBall = this.balls.find((b) => {
+      if (!b.active || b.isDecoy || this.isUltBall(b) || b.hitCooldown > 0 || b.lastHitter === p.idx) return false;
+      const dist = Math.hypot(b.position.x - p.x, b.position.z - p.z);
+      const onMyHalf = p.idx === 0 ? b.position.z >= -0.2 : b.position.z <= 0.2;
+      return (dist <= 6.2 || onMyHalf) && b.position.y <= 4.3;
+    });
+    if (diveBall) {
+      this.executeSwing(p, p.x >= diveBall.position.x ? 'left' : 'right', 0.72, false, true);
+      if (p.diveFlightTimer <= 0) {
+        // 即使刚好在近距，按 A 主动飞扑也会做出完整飞扑与加能回球
+        this.launchFrogDive(p, diveBall);
+      }
+      return;
+    }
+    // 无来球时也支持原地朝移动方向鱼跃小扑一下，给玩家即时动作反馈
+    const aimDirX = Math.abs(p.vx) > 0.2 ? Math.sign(p.vx) : p.idx === 0 ? 1 : -1;
+    p.diveStartX = p.x;
+    p.diveStartZ = p.z;
+    p.diveEndX = THREE.MathUtils.clamp(p.x + aimDirX * 1.65, -(HALF_W + 0.8), HALF_W + 0.8);
+    p.diveEndZ = p.z;
+    p.diveFlightDur = 0.34;
+    p.diveFlightTimer = 0.34;
+    p.diveTrailAccum = 0;
+    p.diveCooldown = 2.0;
+    p.rig.triggerDiveLunge(aimDirX, 0);
+    p.rig.playAnim('Dive_MissHand', 0.46);
+    this.audio.playFrogDive();
+  }
+
   private updateBalls(dt: number): void {
+    if (this.bannerTimer > 0 && !this.waitingForServe && this.bannerText.includes('发球')) {
+      this.bannerTimer = 0;
+      this.bannerText = '';
+    }
+    const leadBall = this.balls.find((b) => b.active && !b.isDecoy);
+    this.sceneMgr.setBallTrackZ(leadBall ? leadBall.position.z : null);
     for (let i = this.balls.length - 1; i >= 0; i--) {
       const b = this.balls[i];
       if (!b.active) continue;
@@ -4140,17 +4249,27 @@ export class GameController {
         this.audio.playHit(1.0, 3, false);
         this.sceneMgr.spawnShockwave(b.position, 0x22c55e, 2.6);
         this.sceneMgr.spawnBurst(b.position, 0xa3e635, 18, 7.2, 1.15);
-        this.showBanner('⚡ 舌弹暴加速！准备贴身弹反！', '#22c55e', 0.85);
+        this.showBanner('舌弹加速，准备贴身弹反', '#22c55e', 0.85);
       }
 
-      if (ev.whaleLockTrigger) {
+      if (ev.whaleHoverStart) {
         const oppRef = this.players[b.lastHitter === 0 ? 1 : 0];
-        const lockX = -Math.sign(oppRef.x || 1) * 3.55;
-        b.targetPos.x = Math.max(-AIM_MAX_X, Math.min(AIM_MAX_X, lockX));
+        // 以防守方当前位置为基准，向更宽一侧温和偏移 1.65~2.05m，确保防守方距离新落点 <= 2.2m 可追可弹反
+        const goRight = oppRef.x <= 0;
+        const offset = 1.65 + Math.random() * 0.4;
+        const lockX = oppRef.x + (goRight ? offset : -offset);
+        b.targetPos.x = Math.max(-(AIM_MAX_X - 0.4), Math.min(AIM_MAX_X - 0.4, lockX));
+        this.sceneMgr.setWhalePredictRing(oppRef.idx, true, b.targetPos.x, b.targetPos.z);
         this.audio.playWhalePredict();
-        this.sceneMgr.spawnShockwave(b.position, 0x3b82f6, 3.0);
-        this.sceneMgr.spawnBurst(b.position, 0x93c5fd, 20, 7.5, 1.2);
-        this.showBanner('⚡ 算力锁定空档！极速急坠！', '#3b82f6', 0.9);
+        this.sceneMgr.spawnShockwave(b.position, 0x3b82f6, 2.6);
+        this.sceneMgr.spawnBurst(b.position, 0x93c5fd, 16, 5.2, 1.05);
+        this.showBanner('深海锁定落点，准备贴身弹反', '#3b82f6', 0.95);
+      }
+
+      if (ev.whaleDiveLaunch) {
+        this.sceneMgr.spawnShockwave(b.position, 0x60a5fa, 3.0);
+        this.sceneMgr.spawnBurst(b.position, 0xbfdbfe, 20, 7.2, 1.15);
+        this.audio.playHit(0.95, 3, false);
       }
 
       if (ev.wallRicochet) {
@@ -4713,18 +4832,18 @@ export class GameController {
     }
 
     if (this.screen === 'home' || this.screen === 'onboarding') {
-      const t = performance.now() * 0.00025;
-      this.cam1.position.set(Math.sin(t) * 14.5, 9.2, Math.cos(t) * 14.5);
-      this.cam1.lookAt(0, 1.0, 0);
-      this.cam1.fov = 48;
+      const t = performance.now() * 0.00028;
+      this.cam1.position.set(-1.35 + Math.sin(t) * 0.65, 2.05 + Math.sin(t * 0.7) * 0.1, 10.6 + Math.cos(t) * 0.45);
+      this.cam1.lookAt(0.45, 0.96, 2.4);
+      this.cam1.fov = 39;
       return;
     }
 
     if (this.screen === 'ready') {
       const is2p = this.playMode === '2p';
-      const dist = is2p ? 5.5 : 5.4;
-      const camY = 1.55;
-      const lookY = is2p ? 0.52 : 0.58;
+      const dist = is2p ? 5.9 : 5.7;
+      const camY = 1.62;
+      const lookY = is2p ? 0.58 : 0.44;
       const fov = is2p ? 46 : 44;
 
       this.cam1.position.set(0, camY, 7.8 + dist);
@@ -5080,24 +5199,75 @@ export class GameController {
       },
       testFrogDive: () => {
         this.waitingForServe = false;
+        this.bannerTimer = 0;
+        this.bannerText = '';
         this.clearBalls();
         this.selectCharacter(0, 'frog');
         this.players[0].diveCooldown = 0;
+        this.players[0].diveFlightTimer = 0;
+        this.players[0].lastSwingAtMs = 0;
         this.players[0].energy = 0;
-        this.players[0].x = -1.2;
+        this.players[0].x = -0.8;
         this.players[0].z = 7.4;
         const b = this.spawnBall();
-        b.position.set(1.25, 1.2, 7.2);
+        // 故意放在 1.8m（旧版甜区内根本无法触发的距离），验证新版必触发飞扑
+        b.position.set(1.0, 1.2, 7.2);
         b.lastHitter = 1;
         b.hitCooldown = 0;
         b.special = 'normal';
         this.executeSwing(this.players[0], 'right', 0.7, false, true);
         return {
           p1X: this.players[0].x,
+          diveEndX: this.players[0].diveEndX,
+          diveFlightTimer: this.players[0].diveFlightTimer,
           p1Energy: this.players[0].energy,
           diveCd: this.players[0].diveCooldown,
           ballSpecial: b.special,
         };
+      },
+      testWhaleUltSmooth: () => {
+        this.waitingForServe = false;
+        this.clearBalls();
+        this.selectCharacter(1, 'whale');
+        this.players[0].x = 0.0;
+        this.players[0].z = 7.4;
+        const b = this.spawnBall();
+        b.launchArc({
+          start: new THREE.Vector3(0, 1.4, -7.2),
+          targetX: 0.0,
+          targetZ: 7.4,
+          duration: 0.88,
+          arcHeight: 3.1,
+          lastHitter: 1,
+          special: 'whale_ult',
+          tier: 3,
+          whaleUlt: true,
+        });
+        // 推进到过网悬停起点
+        let hoverStarted = false;
+        let maxStepJump = 0;
+        for (let i = 0; i < 60 && !hoverStarted; i++) {
+          const ev = b.step(0.016);
+          if (ev.whaleHoverStart) {
+            hoverStarted = true;
+            const oppRef = this.players[0];
+            const goRight = oppRef.x <= 0;
+            const lockX = oppRef.x + (goRight ? 1.85 : -1.85);
+            b.targetPos.x = Math.max(-(AIM_MAX_X - 0.4), Math.min(AIM_MAX_X - 0.4, lockX));
+          }
+        }
+        const distFromDef = Math.abs(b.targetPos.x - this.players[0].x);
+        let diveLaunched = false;
+        for (let i = 0; i < 60; i++) {
+          const prevX = b.position.x;
+          const prevZ = b.position.z;
+          const ev = b.step(0.016);
+          const jump = Math.hypot(b.position.x - prevX, b.position.z - prevZ);
+          if (jump > maxStepJump) maxStepJump = jump;
+          if (ev.whaleDiveLaunch) diveLaunched = true;
+          if (b.postBounce) break;
+        }
+        return { hoverStarted, diveLaunched, distFromDef, maxStepJump, targetX: b.targetPos.x };
       },
       testWhalePredict: () => {
         this.waitingForServe = false;

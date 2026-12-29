@@ -17,8 +17,39 @@ import {
   PlayerRuntimeHUD,
   SYNERGIES,
   Vec2,
+  CharacterId,
   getCardSynergyHint,
 } from './types';
+
+// 统一 16/18px 1.6 描边线性 SVG 图标库（替代全站散装 emoji）
+const ICONS = {
+  swords: '<svg viewBox="0 0 24 24" class="ui-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/></svg>',
+  users: '<svg viewBox="0 0 24 24" class="ui-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  infinity: '<svg viewBox="0 0 24 24" class="ui-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/></svg>',
+  book: '<svg viewBox="0 0 24 24" class="ui-ico" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>',
+  volOn: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  volOff: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+  back: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+  bolt: '<svg viewBox="0 0 24 24" class="ui-ico xs" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" class="ui-ico heart" fill="currentColor" stroke="none"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>',
+  download: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" class="ui-ico xs" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+  brandMark: '<svg viewBox="0 0 20 20" class="brand-glyph" fill="none"><polygon points="10,1 19,10 10,19 1,10" stroke="currentColor" stroke-width="2"/><polygon points="10,5.5 14.5,10 10,14.5 5.5,10" fill="currentColor"/></svg>',
+  timer: '<svg viewBox="0 0 24 24" class="ui-ico sm" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3L2 6"/><path d="M22 6l-3-3"/></svg>',
+};
+
+const CHAR_SHORT_TAG: Record<CharacterId, string> = {
+  penguin: '冰控',
+  lion: '暴扣',
+  mecha: '激光',
+  frog: '飞扑',
+  whale: '预判',
+};
+
+function kbd(label: string): string {
+  return `<kbd class="kbd-cap">${label}</kbd>`;
+}
 
 function renderStickSvg(pos: Vec2, trail: Vec2[], accent: string): string {
   const cx = 24;
@@ -59,6 +90,7 @@ export class UIManager {
   private lastStructKey = '';
   private lastCalloutId = -1;
   private lastSpeedSeq = -1;
+  private lastEndlessLives = -1;
   private lastState: GameHUDState | null = null;
   private boundClick = false;
 
@@ -194,37 +226,37 @@ export class UIManager {
     const padLabel =
       state.connectedGamepads > 0
         ? `已连接 ${state.connectedGamepads} 个手柄`
-        : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格体验）';
+        : '键鼠预览 · 插入手柄即用';
     this.root.innerHTML = `
       <div class="overlay onboarding-overlay">
         <div class="top-chip-row">
-          <span class="badge-brand">MOJHON · 墨将</span>
-          <span id="pad-badge" class="badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}">${padLabel}</span>
-          <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
+          <span class="badge-brand">${ICONS.brandMark}<span>MOJHON · 墨将</span></span>
+          <span id="pad-badge" class="badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}"><i class="pad-dot"></i><span>${padLabel}</span></span>
+          <button class="btn-icon" data-action="mute">${state.muted ? ICONS.volOff : ICONS.volOn}<span>${state.muted ? '已静音' : '音效'}</span></button>
         </div>
         <div class="onboarding-card">
-          <span class="ob-tag">首次游玩 · 1 分钟实战上手</span>
+          <div class="ob-eyebrow">首次游玩 · 1 分钟实战上手</div>
           <h1>欢迎来到超频网球</h1>
           <p class="ob-desc">对面陪练发球来袭时，屏幕会切出聚光蒙版，手把手带您在实战里练完 6 项核心操作。</p>
           <div class="ob-steps">
-            <div><b>1</b> 移动接球走位</div>
-            <div><b>2</b> RS 2D 落点光标</div>
-            <div><b>3</b> LT 青蓝切削生冰</div>
-            <div><b>4</b> RT 满程踩底暴扣</div>
-            <div><b>5</b> 极窄窗口反制必杀</div>
-            <div><b>6</b> 第三人称超频必杀</div>
+            <div><b>1</b><span>移动接球走位</span></div>
+            <div><b>2</b><span>RS 2D 落点光标</span></div>
+            <div><b>3</b><span>LT 青蓝切削生冰</span></div>
+            <div><b>4</b><span>RT 满程踩底暴扣</span></div>
+            <div><b>5</b><span>极窄窗口反制必杀</span></div>
+            <div><b>6</b><span>第三人称超频必杀</span></div>
           </div>
           <div class="ob-actions">
             <button class="btn-primary ${state.onboardingCursor === 0 ? 'focused' : ''}" data-action="start-tutorial">
-              <span class="btn-big">开始实战新手教学</span>
-              <span class="btn-tip">推荐首次体验 · 支持手柄与键盘</span>
+              <span class="btn-big">开始实战教学</span>
+              <span class="btn-tip">推荐首次体验 · 手柄与键盘通用</span>
             </button>
             <button class="btn-secondary ${state.onboardingCursor === 1 ? 'focused' : ''}" data-action="skip-tutorial">
-              <span class="btn-big">跳过，进入首页</span>
-              <span class="btn-tip">随时可在首页与暂停菜单重玩教学</span>
+              <span class="btn-big">跳过，进首页</span>
+              <span class="btn-tip">首页与暂停菜单随时可重播</span>
             </button>
           </div>
-          <div class="ob-foot">方向键 / 摇杆选择 · A / Enter 确认 · B / Esc 跳过</div>
+          <div class="ob-foot">方向键 / 摇杆选择 · ${kbd('A')} / ${kbd('Enter')} 确认 · ${kbd('B')} / ${kbd('Esc')} 跳过</div>
         </div>
       </div>
     `;
@@ -236,8 +268,9 @@ export class UIManager {
       const label =
         state.connectedGamepads > 0
           ? `已连接 ${state.connectedGamepads} 个手柄`
-          : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格体验）';
-      if (badge.textContent !== label) badge.textContent = label;
+          : '键鼠预览 · 插入手柄即用';
+      const span = badge.querySelector('span');
+      if (span && span.textContent !== label) span.textContent = label;
       badge.className = `badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}`;
     }
   }
@@ -246,42 +279,47 @@ export class UIManager {
     const padLabel =
       state.connectedGamepads > 0
         ? `已连接 ${state.connectedGamepads} 个手柄`
-        : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格预览）';
+        : '键鼠预览 · 插入手柄即用';
     this.root.innerHTML = `
       <div class="overlay home-overlay">
         <div class="top-chip-row">
-          <span class="badge-brand">MOJHON · 墨将</span>
-          <span id="pad-badge" class="badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}">${padLabel}</span>
-          <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
+          <span class="badge-brand">${ICONS.brandMark}<span>MOJHON · 墨将</span></span>
+          <span id="pad-badge" class="badge-pad ${state.connectedGamepads > 0 ? 'ok' : ''}"><i class="pad-dot"></i><span>${padLabel}</span></span>
+          <button class="btn-icon" data-action="mute">${state.muted ? ICONS.volOff : ICONS.volOn}<span>${state.muted ? '已静音' : '音效'}</span></button>
         </div>
-        <div class="home-hero">
+        <div class="home-rail">
+          <div class="home-eyebrow">墨将手柄 · 3D 竞技网球</div>
           <h1 class="home-title">超频网球</h1>
-          <p class="home-sub">连环三连发 · 海克斯羁绊 · 随机超频事件 · 三套主题球场 · 无尽生存刷榜</p>
-          <div class="home-cta-row four-col">
-            <button class="btn-primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
-              <span class="btn-big">单人挑战</span>
-              <span class="btn-tip">经典 / 乱斗 · 3 档 AI</span>
+          <p class="home-sub">五名个性角色 · 双轴落点 · 体感挥拍与海克斯乱斗</p>
+          <div class="home-menu-list">
+            <button class="home-menu-btn primary ${state.homeCursor === 0 ? 'focused' : ''}" data-action="mode-1p">
+              <span class="hm-ico">${ICONS.swords}</span>
+              <span class="hm-copy"><strong>单人挑战</strong><small>经典竞技 / 超频乱斗 · 3 档 AI</small></span>
+              <span class="hm-arrow">${ICONS.chevron}</span>
             </button>
-            <button class="btn-secondary ${state.homeCursor === 1 ? 'focused' : ''}" data-action="mode-2p">
-              <span class="btn-big">双人分屏</span>
-              <span class="btn-tip">16:9 横屏双相机互坑</span>
+            <button class="home-menu-btn ${state.homeCursor === 1 ? 'focused' : ''}" data-action="mode-2p">
+              <span class="hm-ico">${ICONS.users}</span>
+              <span class="hm-copy"><strong>双人分屏</strong><small>16:9 横屏双视角同机对战</small></span>
+              <span class="hm-arrow">${ICONS.chevron}</span>
             </button>
-            <button class="btn-secondary btn-endless-entry ${state.homeCursor === 2 ? 'focused' : ''}" data-action="mode-endless">
-              <span class="btn-big">无尽生存</span>
-              <span class="btn-tip">3 条命 · 极限刷榜晒图</span>
+            <button class="home-menu-btn ${state.homeCursor === 2 ? 'focused' : ''}" data-action="mode-endless">
+              <span class="hm-ico">${ICONS.infinity}</span>
+              <span class="hm-copy"><strong>无尽生存</strong><small>3 条命 · 球速递增 · 晒图刷榜</small></span>
+              <span class="hm-arrow">${ICONS.chevron}</span>
             </button>
-            <button class="btn-secondary btn-tut-entry ${state.homeCursor === 3 ? 'focused' : ''}" data-action="start-tutorial">
-              <span class="btn-big">新手教学</span>
-              <span class="btn-tip">6 步蒙版 + 自由练习场</span>
+            <button class="home-menu-btn ${state.homeCursor === 3 ? 'focused' : ''}" data-action="start-tutorial">
+              <span class="hm-ico">${ICONS.book}</span>
+              <span class="hm-copy"><strong>新手教学</strong><small>6 步实战蒙版与自由练习场</small></span>
+              <span class="hm-arrow">${ICONS.chevron}</span>
             </button>
           </div>
           <div class="key-strip">
-            <span>菜单：点击 / 方向键 / 摇杆 + A·Enter</span>
-            <span>移动：LS / WASD</span>
-            <span>2D 落点光标：RS / 鼠标·IJKL</span>
-            <span>切削：LT / Q</span>
-            <span>暴扣：RT / E</span>
-            <span>满能必杀：LT+RT / 空格</span>
+            <span>${kbd('LS')}/${kbd('WASD')} 移动</span>
+            <span>${kbd('RS')} 落点</span>
+            <span>${kbd('LT')} 切削</span>
+            <span>${kbd('RT')} 暴扣</span>
+            <span>${kbd('A')} 奶蛙飞扑</span>
+            <span>${kbd('LT+RT')} 必杀</span>
           </div>
         </div>
       </div>
@@ -294,8 +332,9 @@ export class UIManager {
       const label =
         state.connectedGamepads > 0
           ? `已连接 ${state.connectedGamepads} 个手柄`
-          : '未检测到手柄（可用 WASD + 鼠标/IJKL + Q/E + 空格预览）';
-      if (badge.textContent !== label) badge.textContent = label;
+          : '键鼠预览 · 插入手柄即用';
+      const span = badge.querySelector('span');
+      if (span && span.textContent !== label) span.textContent = label;
       badge.classList.toggle('ok', state.connectedGamepads > 0);
     }
   }
@@ -314,10 +353,10 @@ export class UIManager {
         <div class="rc-char-row ${focus === 'char' ? 'pad-focus' : ''}">
           ${CHARACTER_ORDER.map((cid) => {
             const c = CHARACTERS[cid];
-            const loaded = state.modelsLoaded[cid] ? 'GLB' : '3D';
-            return `<button class="char-pill ${p.charId === cid ? 'active' : ''}" data-action="pick-char" data-player="${idx}" data-char="${cid}">
+            return `<button class="char-pill ${p.charId === cid ? 'active' : ''}" style="--c-acc:${c.accentHex}" data-action="pick-char" data-player="${idx}" data-char="${cid}">
+              <i class="char-bar"></i>
               <strong>${c.name}</strong>
-              <small>${loaded}</small>
+              <small>${CHAR_SHORT_TAG[cid]}</small>
             </button>`;
           }).join('')}
         </div>
@@ -331,7 +370,7 @@ export class UIManager {
             <button class="mode-pill ${p.controlMode === 'motion' ? 'active' : ''}" data-action="ctrl-motion" data-player="${idx}">体感</button>
           </div>
           <button class="btn-ready ${p.ready ? 'ready-on' : ''} ${focus === 'ready' ? 'pad-focus' : ''}" data-action="ready-toggle" data-player="${idx}">
-            ${p.ready ? '已准备（取消）' : '确认准备 (A)'}
+            ${p.ready ? '已准备（取消）' : `确认准备 ${kbd('A')}`}
           </button>
         </div>
         ${
@@ -390,39 +429,43 @@ export class UIManager {
       <div class="overlay ready-overlay">
         ${is2p ? '<div class="split-divider"></div>' : ''}
         <div class="ready-topbar">
-          <button class="btn-ghost" data-action="home">← 返回首页 (B)</button>
-          <div class="switch-group ${focus0 === 'ruleset' ? 'pad-focus' : ''}">
-            <button class="seg-btn ${state.ruleset === 'classic' ? 'active' : ''}" data-action="ruleset-classic">经典竞技</button>
-            <button class="seg-btn ${state.ruleset === 'chaos' ? 'active' : ''}" data-action="ruleset-chaos">超频乱斗</button>
-            ${!is2p ? `<button class="seg-btn ${state.ruleset === 'endless' ? 'active' : ''}" data-action="ruleset-endless">无尽生存</button>` : ''}
+          <button class="btn-ghost" data-action="home">${ICONS.back}<span>返回 ${kbd('B')}</span></button>
+          <div class="ready-topbar-center">
+            <div class="switch-group ${focus0 === 'ruleset' ? 'pad-focus' : ''}">
+              <button class="seg-btn ${state.ruleset === 'classic' ? 'active' : ''}" data-action="ruleset-classic">经典竞技</button>
+              <button class="seg-btn ${state.ruleset === 'chaos' ? 'active' : ''}" data-action="ruleset-chaos">超频乱斗</button>
+              ${!is2p ? `<button class="seg-btn ${state.ruleset === 'endless' ? 'active' : ''}" data-action="ruleset-endless">无尽生存</button>` : ''}
+            </div>
+            ${
+              state.ruleset === 'endless'
+                ? `<span class="ready-info-pill">3 条命 · 球速递增 · 每 10 拍抽海克斯</span>`
+                : `<div class="switch-group ${focus0 === 'score' ? 'pad-focus' : ''}">
+                    ${scoreOpts
+                      .map(
+                        (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
+                      )
+                      .join('')}
+                  </div>`
+            }
+            ${
+              !is2p && state.ruleset !== 'endless'
+                ? `<div class="switch-group ${focus0 === 'ai' ? 'pad-focus' : ''}">
+                    ${AI_ORDER.map(
+                      (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
+                    ).join('')}
+                  </div>`
+                : ''
+            }
+            <div class="switch-group ${focus0 === 'theme' ? 'pad-focus' : ''}">
+              ${COURT_THEME_ORDER.map(
+                (th) => `<button class="seg-btn ${(state.courtTheme ?? 'neon') === th ? 'active' : ''}" data-action="court-theme" data-theme="${th}">${COURT_THEME_META[th].shortName}</button>`,
+              ).join('')}
+            </div>
           </div>
-          ${
-            state.ruleset === 'endless'
-              ? `<span class="ready-info-pill">3 条命 · 球速递增 · 每 10 拍抽海克斯</span>`
-              : `<div class="switch-group ${focus0 === 'score' ? 'pad-focus' : ''}">
-                  ${scoreOpts
-                    .map(
-                      (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
-                    )
-                    .join('')}
-                </div>`
-          }
-          ${
-            !is2p && state.ruleset !== 'endless'
-              ? `<div class="switch-group ${focus0 === 'ai' ? 'pad-focus' : ''}">
-                  ${AI_ORDER.map(
-                    (d) => `<button class="seg-btn ${state.aiDifficulty === d ? 'active' : ''}" data-action="ai-diff" data-diff="${d}">AI ${AI_CONFIGS[d].name}</button>`,
-                  ).join('')}
-                </div>`
-              : ''
-          }
-          <div class="switch-group ${focus0 === 'theme' ? 'pad-focus' : ''}">
-            ${COURT_THEME_ORDER.map(
-              (th) => `<button class="seg-btn ${(state.courtTheme ?? 'neon') === th ? 'active' : ''}" data-action="court-theme" data-theme="${th}">${COURT_THEME_META[th].shortName}</button>`,
-            ).join('')}
+          <div class="ready-topbar-right">
+            <button class="btn-icon" data-action="start-tutorial">${ICONS.book}<span>教学</span></button>
+            <button class="btn-icon" data-action="mute">${state.muted ? ICONS.volOff : ICONS.volOn}<span>${state.muted ? '已静音' : '音效'}</span></button>
           </div>
-          <button class="btn-icon" data-action="start-tutorial">新手教学</button>
-          <button class="btn-icon" data-action="mute">${state.muted ? '静音' : '音效'}</button>
         </div>
 
         <div class="ready-stage-badges ${is2p ? 'two-col' : 'one-col'}">
@@ -446,7 +489,7 @@ export class UIManager {
           ${this.renderReadyCard(state.players[0], 0, state)}
           ${is2p ? this.renderReadyCard(state.players[1], 1, state) : ''}
         </div>
-        <div class="ready-pad-bar">手柄操控：↑↓ 选设置项 · ←→ 切换 · X 切模式 · Y 换球场 · LB/RB 切体感 · A/Start 开打 · B 返回 · Back 静音</div>
+        <div class="ready-pad-bar">${kbd('↑↓')} 选行 · ${kbd('←→')} 切换 · ${kbd('X')} 模式 · ${kbd('Y')} 球场 · ${kbd('LB/RB')} 体感 · ${kbd('A')} 开打 · ${kbd('B')} 返回</div>
       </div>
     `;
   }
@@ -530,7 +573,7 @@ export class UIManager {
         ${
           (p.synergies ?? []).length > 0
             ? `<div class="hud-synergy-row">${(p.synergies ?? [])
-                .map((sid) => `<span class="hud-syn-pill" style="--syn:${SYNERGIES[sid].color}">✦ ${SYNERGIES[sid].name}</span>`)
+                .map((sid) => `<span class="hud-syn-pill" style="--syn:${SYNERGIES[sid].color}">${ICONS.bolt}${SYNERGIES[sid].name}</span>`)
                 .join('')}</div>`
             : ''
         }
@@ -659,7 +702,7 @@ export class UIManager {
           <span id="debuff-msg-0"></span>
         </div>
         ${isSplit ? '<div id="debuff-vignette-1" class="debuff-vignette half-right" style="display:none"><span id="debuff-msg-1"></span></div>' : ''}
-        <div id="chrono-vignette" class="chrono-vignette" style="display:none"><span>⏱ 子弹时间救命！快挥拍</span></div>
+        <div id="chrono-vignette" class="chrono-vignette" style="display:none"><span>${ICONS.timer} 子弹时间救球，快挥拍</span></div>
         <div id="ult-alert" class="ult-alert" style="display:none">
           <div class="parry-alert-box">
             <span id="ult-alert-text">必杀来袭！等待金圈贴合精准出拍 (LT / RT)</span>
@@ -678,10 +721,10 @@ export class UIManager {
             <div class="top-en-slot p1" id="top-en-wrap-0">
               <div class="top-en-head"><span>P1 能量</span><b id="top-en-txt-0">0%</b></div>
               <div class="top-en-track"><div id="top-en-bar-0" class="top-en-fill p1" style="width:0%"></div></div>
-              <div id="top-ult-0" class="top-ult-pill" style="display:none">${state.players[0].controlMode === 'motion' ? '⚡ 必杀就绪！按住RT/ZR甩拍' : '⚡ 必杀就绪！LT+RT'}</div>
+              <div id="top-ult-0" class="top-ult-pill" style="display:none">${ICONS.bolt}${state.players[0].controlMode === 'motion' ? '按住RT/ZR甩拍' : 'LT+RT 必杀'}</div>
             </div>
             <div class="score-pill ${state.ruleset === 'endless' ? 'is-endless' : ''}">
-              <span id="sc-p1" class="sc p1">${state.ruleset === 'endless' ? '❤️'.repeat(Math.max(0, state.endlessLives ?? 3)) : state.players[0].score}</span>
+              <span id="sc-p1" class="sc p1">${state.ruleset === 'endless' ? ICONS.heart.repeat(Math.max(0, state.endlessLives ?? 3)) : state.players[0].score}</span>
               <span class="sc-mid">
                 <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : state.ruleset === 'endless' ? `无尽 · W${state.endlessWave ?? 1}` : state.ruleset === 'classic' ? `经典 · ${state.targetScore}分` : `乱斗 · ${state.targetScore}局`}</b>
                 <small id="sc-rally">${tut?.freePractice ? '无限喂球' : tut?.active ? `步骤 ${tut.stepIndex}/${tut.totalSteps}` : state.ruleset === 'endless' ? `${state.endlessRallies ?? 0} 拍` : '待发球'}</small>
@@ -691,7 +734,7 @@ export class UIManager {
             <div class="top-en-slot p2" id="top-en-wrap-1">
               <div class="top-en-head"><span>${isSplit ? 'P2 能量' : 'AI 能量'}</span><b id="top-en-txt-1">0%</b></div>
               <div class="top-en-track"><div id="top-en-bar-1" class="top-en-fill p2" style="width:0%"></div></div>
-              <div id="top-ult-1" class="top-ult-pill" style="display:none">${state.players[1].controlMode === 'motion' ? '⚡ 必杀就绪！按住RT/ZR甩拍' : '⚡ 必杀就绪！'}</div>
+              <div id="top-ult-1" class="top-ult-pill" style="display:none">${ICONS.bolt}${state.players[1].controlMode === 'motion' ? '按住RT/ZR甩拍' : '必杀就绪'}</div>
             </div>
           </div>
           <div class="top-right-tools">
@@ -728,12 +771,16 @@ export class UIManager {
 
     const s1 = document.getElementById('sc-p1');
     if (s1) {
-      s1.textContent =
-        state.ruleset === 'endless'
-          ? (state.endlessLives ?? 0) > 0
-            ? '❤️'.repeat(state.endlessLives ?? 0)
-            : '0'
-          : String(state.players[0].score);
+      if (state.ruleset === 'endless') {
+        const lives = Math.max(0, state.endlessLives ?? 0);
+        if (lives !== this.lastEndlessLives) {
+          this.lastEndlessLives = lives;
+          s1.innerHTML = lives > 0 ? ICONS.heart.repeat(lives) : '0';
+        }
+      } else {
+        this.lastEndlessLives = -1;
+        s1.textContent = String(state.players[0].score);
+      }
     }
     const s2 = document.getElementById('sc-p2');
     if (s2) {
@@ -760,7 +807,7 @@ export class UIManager {
         const windTxt = ev === 'crosswind' ? (state.courtWindDir === -1 ? '（← 强风）' : '（强风 →）') : '';
         evPill.style.display = 'inline-flex';
         evPill.style.setProperty('--ev-color', spec.color);
-        evPill.textContent = `⚡ ${spec.name}${windTxt} · ${spec.desc}`;
+        evPill.textContent = `${spec.name}${windTxt} · ${spec.desc}`;
       } else {
         evPill.style.display = 'none';
       }
@@ -800,7 +847,7 @@ export class UIManager {
         if (nameEl) nameEl.textContent = spec.ultName;
         const tagEl = document.getElementById('fpv-tag');
         if (tagEl) {
-          tagEl.textContent = cin.phase === 'release' ? '⚡ 必杀发射！' : `${spec.name} · 超频必杀特写`;
+          tagEl.textContent = cin.phase === 'release' ? '必杀释放' : `${spec.name} · 超频必杀特写`;
         }
       } else {
         fpvEl.style.display = 'none';
@@ -823,11 +870,11 @@ export class UIManager {
         if (txtEl) {
           txtEl.textContent = inPerfect
             ? isDefMotion
-              ? '⚡ 极窄窗口命中！立刻甩拍反制！'
-              : '⚡ 极窄窗口命中！立刻按 LT / RT 反制！'
+              ? '极窄窗口命中，立刻甩拍反制'
+              : '极窄窗口命中，立刻按 LT / RT 反制'
             : isDefMotion
-              ? '必杀来袭！盯紧金圈贴合瞬间甩拍反制'
-              : '必杀来袭！盯紧金圈贴合瞬间单按 LT / RT 反制';
+              ? '必杀来袭，盯紧金圈贴合瞬间甩拍反制'
+              : '必杀来袭，盯紧金圈贴合瞬间单按 LT / RT 反制';
         }
         const fillEl = document.getElementById('parry-meter-fill');
         if (fillEl) fillEl.style.width = `${progPct}%`;
@@ -1080,7 +1127,7 @@ export class UIManager {
         <div class="chip-panel comeback-tier-${cbTier}">
           <div class="chip-head-row">
             <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选一张海克斯</h3>
-            <button class="chip-reroll-btn" data-action="reroll-chip" data-player="${idx}" ${picked !== null || rrLeft <= 0 ? 'disabled' : ''}>换一批 (${rrLeft})</button>
+            <button class="chip-reroll-btn" data-action="reroll-chip" data-player="${idx}" ${picked !== null || rrLeft <= 0 ? 'disabled' : ''}>${ICONS.refresh}<span>换一批 (${rrLeft})</span></button>
           </div>
           ${comebackHtml}
           <div class="chip-list">
@@ -1090,7 +1137,7 @@ export class UIManager {
                 const rm = CHIP_RARITY_META[c.rarity];
                 const synHint = getCardSynergyHint(state.players[idx].chips, cid);
                 const synHtml = synHint
-                  ? `<span class="chip-syn-tag ${synHint.completes ? 'completes' : ''}" style="--syn:${synHint.color}">${synHint.completes ? `⚡ 凑齐羁绊：${synHint.name}` : `羁绊：${synHint.name}`}</span>`
+                  ? `<span class="chip-syn-tag ${synHint.completes ? 'completes' : ''}" style="--syn:${synHint.color}">${synHint.completes ? `凑齐羁绊：${synHint.name}` : `羁绊：${synHint.name}`}</span>`
                   : '';
                 const isSelected = picked === cid;
                 const isCursor = state.chipCursor[idx] === ci && picked === null;
@@ -1152,7 +1199,7 @@ export class UIManager {
       syns.length > 0 || p0.chips.length > 0
         ? `<div class="end-build-row">
             ${syns
-              .map((sid) => `<span class="end-syn-pill" style="--syn:${SYNERGIES[sid].color}">✦ ${SYNERGIES[sid].name}</span>`)
+              .map((sid) => `<span class="end-syn-pill" style="--syn:${SYNERGIES[sid].color}">${ICONS.bolt}${SYNERGIES[sid].name}</span>`)
               .join('')}
             ${p0.chips
               .slice(0, 8)
@@ -1209,11 +1256,11 @@ export class UIManager {
           </div>
           ${buildChipsHtml}
           <div class="end-actions">
-            <button class="btn-poster ${(state.matchOverCursor ?? 1) === 0 ? 'focused' : ''}" data-action="export-poster">保存战绩图 (X/Y)</button>
-            <button class="btn-primary ${(state.matchOverCursor ?? 1) === 1 ? 'focused' : ''}" data-action="rematch">再来一局 (A)</button>
-            <button class="btn-secondary ${(state.matchOverCursor ?? 1) === 2 ? 'focused' : ''}" data-action="back-ready">返回选人 (B)</button>
+            <button class="btn-poster ${(state.matchOverCursor ?? 1) === 0 ? 'focused' : ''}" data-action="export-poster">${ICONS.download}<span>保存战绩图 ${kbd('X')}</span></button>
+            <button class="btn-primary ${(state.matchOverCursor ?? 1) === 1 ? 'focused' : ''}" data-action="rematch"><span>再来一局 ${kbd('A')}</span></button>
+            <button class="btn-secondary ${(state.matchOverCursor ?? 1) === 2 ? 'focused' : ''}" data-action="back-ready"><span>返回选人 ${kbd('B')}</span></button>
           </div>
-          <div class="end-pad-hint">←→ 选按钮 · A 确认 · X/Y 直接存战绩图 · B 返回选人 · Back 静音</div>
+          <div class="end-pad-hint">${kbd('←→')} 切换 · ${kbd('A')} 确认 · ${kbd('X/Y')} 存图 · ${kbd('B')} 返回选人 · ${kbd('Back')} 静音</div>
         </div>
       </div>
     `;

@@ -129,9 +129,19 @@ export class SceneManager {
   private neonBaseColors: [number, number] = [0x00d4ff, 0xf55b00];
   private courtTheme: CourtThemeId = 'neon';
   private courtTextures: Partial<Record<CourtThemeId, THREE.CanvasTexture>> = {};
+  private skyTextures: Partial<Record<CourtThemeId, THREE.CanvasTexture>> = {};
+  private skyMesh!: THREE.Mesh;
+  private skyMat!: THREE.MeshBasicMaterial;
+  private courtRoughTex!: THREE.CanvasTexture;
+  private themePropGroups!: Record<CourtThemeId, THREE.Group>;
+  private ambientMotes!: THREE.InstancedMesh;
+  private ambientMotePos: THREE.Vector3[] = [];
+  private ambientMoteVel: THREE.Vector3[] = [];
+  private ambientMoteCount = 48;
   private floorMat!: THREE.MeshStandardMaterial;
   private outerFloorMat!: THREE.MeshStandardMaterial;
   private wallMat!: THREE.MeshStandardMaterial;
+  private coneMats: THREE.MeshBasicMaterial[] = [];
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLightL!: THREE.DirectionalLight;
@@ -141,22 +151,34 @@ export class SceneManager {
   private activeWindDir: -1 | 0 | 1 = 0;
   private windParticleAccum = 0;
 
+  // 108 名 11 部件拟人化 Q 版坐姿观众 + 弧形折椅 + 实时盯球与波浪人浪
+  private crowdLegsMesh!: THREE.InstancedMesh;
   private crowdTorsoMesh!: THREE.InstancedMesh;
+  private crowdCollarMesh!: THREE.InstancedMesh;
   private crowdHeadMesh!: THREE.InstancedMesh;
   private crowdHairMesh!: THREE.InstancedMesh;
-  private crowdVisorMesh!: THREE.InstancedMesh;
+  private crowdAccessoryMesh!: THREE.InstancedMesh;
   private crowdEyeMesh!: THREE.InstancedMesh;
+  private crowdCheekMesh!: THREE.InstancedMesh;
   private crowdArmLMesh!: THREE.InstancedMesh;
   private crowdArmRMesh!: THREE.InstancedMesh;
+  private crowdHandLMesh!: THREE.InstancedMesh;
+  private crowdHandRMesh!: THREE.InstancedMesh;
   private crowdStickMesh!: THREE.InstancedMesh;
-  private crowdCount = 96;
+  private crowdStickGripMesh!: THREE.InstancedMesh;
+  private crowdCount = 108;
   private crowdBasePos: THREE.Vector3[] = [];
   private crowdPhases: number[] = [];
   private crowdScales: number[] = [];
-  private crowdHasCap: boolean[] = [];
+  private crowdBaseYaw: number[] = [];
+  private crowdHeadStyle: number[] = []; // 0=短发 1=双丸子 2=鸭舌帽 3=电竞耳机
   private crowdHasStick: boolean[] = [];
   private crowdCheerTimer = 0;
+  private crowdCheerOriginZ = 0;
+  private crowdBallTrackZ: number | null = null;
+  private crowdLookZ = 0;
   private _cBaseMat = new THREE.Matrix4();
+  private _cHeadMat = new THREE.Matrix4();
   private _cPartMat = new THREE.Matrix4();
   private _cFinalMat = new THREE.Matrix4();
   private _cPos = new THREE.Vector3();
@@ -209,25 +231,28 @@ export class SceneManager {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
+    this.renderer.toneMappingExposure = 0.90;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false; // 单帧仅更新 1 次，双相机共享阴影
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x132238);
-    this.scene.fog = new THREE.FogExp2(0x132238, 0.011);
+    this.scene.background = new THREE.Color(0x0b1526);
+    this.scene.fog = new THREE.FogExp2(0x0b1526, 0.0072);
 
-    // 明亮潮玩 PBR 环境光（RoomEnvironment IBL）
+    // 柔和竞技场 PBR 环境光（RoomEnvironment IBL）
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
     this.iceDecalTex = this.createIceDecalTexture();
     this.craterDecalTex = this.createCraterDecalTexture();
+    this.courtRoughTex = this.createCourtRoughnessMap();
 
+    this.buildSkyDome();
     this.setupLights();
     this.buildArena();
+    this.buildThemeProps();
     this.buildCrowd();
     this.initParticlePool(240);
 
@@ -252,33 +277,158 @@ export class SceneManager {
   }
 
   private setupLights(): void {
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.58);
+    const hemi = new THREE.HemisphereLight(0xcbe0fa, 0x0b1220, 0.48);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.48);
+    const keyLight = new THREE.DirectionalLight(0xfff5eb, 1.15);
     keyLight.position.set(11, 22, 14);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 55;
-    keyLight.shadow.camera.left = -16;
-    keyLight.shadow.camera.right = 16;
-    keyLight.shadow.camera.top = 18;
-    keyLight.shadow.camera.bottom = -18;
-    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.camera.far = 60;
+    keyLight.shadow.camera.left = -18;
+    keyLight.shadow.camera.right = 18;
+    keyLight.shadow.camera.top = 20;
+    keyLight.shadow.camera.bottom = -20;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.02;
     this.keyLight = keyLight;
     this.scene.add(keyLight);
 
-    const rimCyan = new THREE.DirectionalLight(0x38bdf8, 0.55);
-    rimCyan.position.set(-14, 10, -14);
+    const rimCyan = new THREE.DirectionalLight(0x38bdf8, 0.40);
+    rimCyan.position.set(-14, 11, -14);
     this.rimLightL = rimCyan;
     this.scene.add(rimCyan);
 
-    const rimOrange = new THREE.DirectionalLight(0xfb923c, 0.45);
-    rimOrange.position.set(14, 9, -12);
+    const rimOrange = new THREE.DirectionalLight(0xfb923c, 0.34);
+    rimOrange.position.set(14, 10, -12);
     this.rimLightR = rimOrange;
     this.scene.add(rimOrange);
+  }
+
+  private createSkyTexture(theme: CourtThemeId): THREE.CanvasTexture {
+    const w = 1024;
+    const h = 512;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    if (theme === 'ice') {
+      grad.addColorStop(0.0, '#040d1a');
+      grad.addColorStop(0.32, '#08203a');
+      grad.addColorStop(0.62, '#0c3a5d');
+      grad.addColorStop(0.84, '#155e75');
+      grad.addColorStop(1.0, '#071726');
+    } else if (theme === 'volcano') {
+      grad.addColorStop(0.0, '#0e0508');
+      grad.addColorStop(0.36, '#1f0b10');
+      grad.addColorStop(0.66, '#451518');
+      grad.addColorStop(0.86, '#7c2412');
+      grad.addColorStop(1.0, '#18090b');
+    } else {
+      grad.addColorStop(0.0, '#050a16');
+      grad.addColorStop(0.34, '#0b162c');
+      grad.addColorStop(0.64, '#112545');
+      grad.addColorStop(0.84, '#1b3556');
+      grad.addColorStop(1.0, '#08111f');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // 地平线柔和赛事场馆溢光
+    if (theme === 'ice') {
+      for (let i = 0; i < 4; i++) {
+        const yBase = h * (0.24 + i * 0.08);
+        const aurora = ctx.createLinearGradient(0, yBase - 42, 0, yBase + 42);
+        aurora.addColorStop(0, 'rgba(56,189,248,0)');
+        aurora.addColorStop(0.5, i % 2 === 0 ? 'rgba(52,211,153,0.18)' : 'rgba(56,189,248,0.2)');
+        aurora.addColorStop(1, 'rgba(56,189,248,0)');
+        ctx.fillStyle = aurora;
+        ctx.beginPath();
+        ctx.moveTo(0, yBase);
+        for (let x = 0; x <= w; x += 48) {
+          ctx.lineTo(x, yBase + Math.sin(x * 0.012 + i * 1.4) * 26);
+        }
+        ctx.lineTo(w, yBase + 70);
+        ctx.lineTo(0, yBase + 70);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (theme === 'volcano') {
+      const glow = ctx.createRadialGradient(w * 0.5, h * 0.85, 20, w * 0.5, h * 0.85, w * 0.42);
+      glow.addColorStop(0, 'rgba(249,115,22,0.34)');
+      glow.addColorStop(0.5, 'rgba(220,38,38,0.12)');
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      const gL = ctx.createRadialGradient(w * 0.24, h * 0.82, 10, w * 0.24, h * 0.82, 260);
+      gL.addColorStop(0, 'rgba(14,165,233,0.22)');
+      gL.addColorStop(1, 'rgba(14,165,233,0)');
+      ctx.fillStyle = gL;
+      ctx.fillRect(0, 0, w, h);
+
+      const gR = ctx.createRadialGradient(w * 0.78, h * 0.82, 10, w * 0.78, h * 0.82, 260);
+      gR.addColorStop(0, 'rgba(245,91,0,0.20)');
+      gR.addColorStop(1, 'rgba(245,91,0,0)');
+      ctx.fillStyle = gR;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // 细腻高空微星点
+    const starAlpha = theme === 'volcano' ? 0.22 : 0.45;
+    for (let i = 0; i < 160; i++) {
+      const sx = ((i * 733) % w);
+      const sy = ((i * 389) % Math.floor(h * 0.55));
+      const r = (i % 5 === 0 ? 1.5 : 0.9);
+      ctx.fillStyle = `rgba(226,232,240,${(starAlpha * (0.35 + ((i * 19) % 65) / 100)).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private buildSkyDome(): void {
+    const tex = this.createSkyTexture('neon');
+    this.skyTextures.neon = tex;
+    this.skyMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+    });
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(74, 32, 20), this.skyMat);
+    this.skyMesh.position.y = -4;
+    this.scene.add(this.skyMesh);
+  }
+
+  private createCourtRoughnessMap(): THREE.CanvasTexture {
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#c4c4c4';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 4200; i++) {
+      const x = (i * 97 + (i % 17) * 13) % size;
+      const y = (i * 53 + (i % 13) * 29) % size;
+      const v = 165 + (i % 60);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 10);
+    return tex;
   }
 
   private createIceDecalTexture(): THREE.CanvasTexture {
@@ -439,10 +589,10 @@ export class SceneManager {
   private createCourtTexture(theme: CourtThemeId = 'neon'): THREE.CanvasTexture {
     const palette =
       theme === 'ice'
-        ? { outer: '#0a2a43', c0: '#165e8c', c1: '#38bdf8', border: 'rgba(103,232,249,0.85)', line: '#f0f9ff', mid: 'rgba(224,242,254,0.12)' }
+        ? { outer: '#0b2236', outer2: '#0f2d47', c0: '#134e75', c1: '#1d6fa3', border: 'rgba(103,232,249,0.75)', line: '#e0f2fe', mid: 'rgba(186,230,253,0.08)', stripe: 'rgba(103,232,249,0.12)' }
         : theme === 'volcano'
-          ? { outer: '#1f1014', c0: '#451a1a', c1: '#7c2d12', border: 'rgba(251,146,60,0.85)', line: '#fef3c7', mid: 'rgba(254,215,170,0.08)' }
-          : { outer: '#0f3f5c', c0: '#1d6fa5', c1: '#2584c4', border: 'rgba(245,91,0,0.65)', line: '#f8fafc', mid: 'rgba(255,255,255,0.05)' };
+          ? { outer: '#1a0e11', outer2: '#271316', c0: '#3f1918', c1: '#642513', border: 'rgba(251,146,60,0.72)', line: '#fef3c7', mid: 'rgba(254,215,170,0.07)', stripe: 'rgba(249,115,22,0.12)' }
+          : { outer: '#0f1f33', outer2: '#142942', c0: '#154b76', c1: '#1c6398', border: 'rgba(245,91,0,0.62)', line: '#e8eef5', mid: 'rgba(255,255,255,0.045)', stripe: 'rgba(245,91,0,0.10)' };
 
     const cw = 1024;
     const ch = 1536;
@@ -451,13 +601,18 @@ export class SceneManager {
     canvas.height = ch;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = palette.outer;
+    // 外跑道双层哑光涂装
+    const outerGrad = ctx.createRadialGradient(cw * 0.5, ch * 0.5, 160, cw * 0.5, ch * 0.5, ch * 0.6);
+    outerGrad.addColorStop(0, palette.outer2);
+    outerGrad.addColorStop(1, palette.outer);
+    ctx.fillStyle = outerGrad;
     ctx.fillRect(0, 0, cw, ch);
 
-    ctx.fillStyle = 'rgba(255,255,255,0.028)';
-    for (let i = 0; i < 6500; i++) {
-      const px = Math.random() * cw;
-      const py = Math.random() * ch;
+    // 细腻丙烯酸颗粒质感
+    for (let i = 0; i < 9500; i++) {
+      const px = (i * 193 + (i % 31) * 17) % cw;
+      const py = (i * 127 + (i % 23) * 43) % ch;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.032)';
       ctx.fillRect(px, py, 2, 2);
     }
 
@@ -466,6 +621,26 @@ export class SceneManager {
     const innerW = cw - padX * 2;
     const innerH = ch - padY * 2;
 
+    // 四角工业斜纹标识
+    ctx.save();
+    ctx.strokeStyle = palette.stripe;
+    ctx.lineWidth = 8;
+    for (const [ox, oy, dx, dy] of [
+      [padX - 96, padY - 110, 1, 1],
+      [padX + innerW + 26, padY - 110, -1, 1],
+      [padX - 96, padY + innerH + 26, 1, -1],
+      [padX + innerW + 26, padY + innerH + 26, -1, -1],
+    ]) {
+      for (let k = 0; k < 4; k++) {
+        ctx.beginPath();
+        ctx.moveTo(ox + k * 18, oy);
+        ctx.lineTo(ox + k * 18 + dx * 36, oy + dy * 36);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // 大满贯双色内场硬地
     const grad = ctx.createLinearGradient(0, padY, 0, padY + innerH);
     grad.addColorStop(0, palette.c0);
     grad.addColorStop(0.5, palette.c1);
@@ -473,15 +648,21 @@ export class SceneManager {
     ctx.fillStyle = grad;
     ctx.fillRect(padX, padY, innerW, innerH);
 
+    // 发球区略微浅色层次，增强球路纵深感
     ctx.fillStyle = palette.mid;
-    ctx.fillRect(padX, padY + innerH * 0.42, innerW, innerH * 0.16);
+    ctx.fillRect(padX, padY + innerH * 0.24, innerW, innerH * 0.52);
 
+    // 边线外侧细腻竞技双道框线
     ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 10;
-    ctx.strokeRect(padX - 18, padY - 18, innerW + 36, innerH + 36);
+    ctx.lineWidth = 6;
+    ctx.strokeRect(padX - 24, padY - 24, innerW + 48, innerH + 48);
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(padX - 10, padY - 10, innerW + 20, innerH + 20);
 
+    // 标准场地白线
     ctx.strokeStyle = palette.line;
-    ctx.lineWidth = 10;
+    ctx.lineWidth = 9;
     ctx.strokeRect(padX, padY, innerW, innerH);
 
     const singlesInset = innerW * 0.1;
@@ -499,23 +680,27 @@ export class SceneManager {
     ctx.lineTo(cw * 0.5, padY + innerH * 0.76);
     ctx.moveTo(padX, padY + innerH * 0.5);
     ctx.lineTo(padX + innerW, padY + innerH * 0.5);
+    // 底线中央短标
+    ctx.moveTo(cw * 0.5, padY);
+    ctx.lineTo(cw * 0.5, padY + 24);
+    ctx.moveTo(cw * 0.5, padY + innerH);
+    ctx.lineTo(cw * 0.5, padY + innerH - 24);
     ctx.stroke();
 
-    ctx.save();
-    ctx.translate(cw * 0.5, ch * 0.2);
-    ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    ctx.font = 'bold 42px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('MOJHON', 0, 0);
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(cw * 0.5, ch * 0.82);
-    ctx.fillStyle = 'rgba(255,255,255,0.14)';
-    ctx.font = 'bold 42px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('MOJHON', 0, 0);
-    ctx.restore();
+    // 底线外克制赛事印字
+    for (const [ty, rot] of [
+      [padY - 58, Math.PI],
+      [padY + innerH + 78, 0],
+    ]) {
+      ctx.save();
+      ctx.translate(cw * 0.5, ty);
+      ctx.rotate(rot);
+      ctx.fillStyle = 'rgba(241,245,249,0.22)';
+      ctx.font = '600 30px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('MOJHON  ·  OVERCLOCK', 0, 0);
+      ctx.restore();
+    }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -552,24 +737,136 @@ export class SceneManager {
     return tex;
   }
 
-  private createAdTexture(text: string, bg: string, accent: string): THREE.CanvasTexture {
+  private createAdTexture(text: string, sub: string, bg: string, accent: string): THREE.CanvasTexture {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 96;
+    c.width = 1024;
+    c.height = 128;
     const ctx = c.getContext('2d')!;
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, c.width, c.height);
+
+    // 工业斜切装饰条
     ctx.fillStyle = accent;
-    ctx.fillRect(0, 0, 14, c.height);
-    ctx.fillRect(c.width - 14, 0, 14, c.height);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 42px system-ui, sans-serif';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(34, 0);
+    ctx.lineTo(14, c.height);
+    ctx.lineTo(0, c.height);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(c.width, 0);
+    ctx.lineTo(c.width - 34, 0);
+    ctx.lineTo(c.width - 14, c.height);
+    ctx.lineTo(c.width, c.height);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(48, 12, c.width - 96, c.height - 24);
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.font = '700 44px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, c.width * 0.5, c.height * 0.52);
+    ctx.fillText(text, c.width * 0.5, c.height * 0.44);
+
+    ctx.fillStyle = accent;
+    ctx.font = '600 18px system-ui, sans-serif';
+    ctx.fillText(sub, c.width * 0.5, c.height * 0.78);
+
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
     return tex;
+  }
+
+  private buildUmpireChair(): void {
+    const g = new THREE.Group();
+    const metal = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.36, metalness: 0.72 });
+    const trim = new THREE.MeshStandardMaterial({ color: 0xf55b00, roughness: 0.38, metalness: 0.35 });
+    const seatMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.52, metalness: 0.25 });
+
+    // 四根微倾立柱与踏板
+    for (const sx of [-0.36, 0.36]) {
+      for (const sz of [-0.36, 0.36]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.05, 0.06), metal);
+        leg.position.set(sx, 1.02, sz);
+        leg.castShadow = true;
+        g.add(leg);
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.05, 0.22), metal);
+      step.position.set(-0.34, 0.34 + i * 0.36, 0);
+      g.add(step);
+    }
+    // 座椅、靠背、扶手小桌板
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.68), seatMat);
+    seat.position.set(0, 2.08, 0);
+    g.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.56, 0.66), seatMat);
+    back.position.set(-0.31, 2.38, 0);
+    g.add(back);
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.56), trim);
+    desk.position.set(0.32, 2.36, 0);
+    g.add(desk);
+    // 遮阳弧棚支撑与顶盖
+    for (const sz of [-0.34, 0.34]) {
+      const pole = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.92, 0.045), metal);
+      pole.position.set(-0.3, 2.52, sz);
+      g.add(pole);
+    }
+    const canopy = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.55, 0.92, 12, 1, true, -Math.PI * 0.35, Math.PI * 0.7),
+      new THREE.MeshStandardMaterial({ color: 0x16243a, roughness: 0.48, side: THREE.DoubleSide }),
+    );
+    canopy.rotation.x = Math.PI / 2;
+    canopy.position.set(0.05, 2.74, 0);
+    g.add(canopy);
+    const canopyBand = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.045, 0.96), trim);
+    canopyBand.position.set(0.02, 2.98, 0);
+    g.add(canopyBand);
+
+    // 放在左侧墙(7.95)与看台玻璃护栏(10.1)之间的独立平地通道，绝不穿模
+    g.position.set(-8.95, 0, 0);
+    this.scene.add(g);
+  }
+
+  private buildPlayerBench(zPos: number): void {
+    const g = new THREE.Group();
+    const frame = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.7 });
+    const plank = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.62, metalness: 0.12 });
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 2.2), plank);
+    seat.position.set(0, 0.46, 0);
+    seat.castShadow = true;
+    g.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 2.2), plank);
+    back.position.set(-0.24, 0.78, 0);
+    g.add(back);
+    for (const sz of [-0.9, 0, 0.9]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.07), frame);
+      leg.position.set(0, 0.22, sz);
+      g.add(leg);
+    }
+    // 饮料瓶与毛巾小摆件
+    const bottle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.26, 8),
+      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.25 }),
+    );
+    bottle.position.set(0.08, 0.63, 0.62);
+    g.add(bottle);
+    const towel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.28, 0.06, 0.46),
+      new THREE.MeshStandardMaterial({ color: 0xf55b00, roughness: 0.85 }),
+    );
+    towel.position.set(0.02, 0.53, -0.52);
+    g.add(towel);
+
+    g.position.set(-8.85, 0, zPos);
+    this.scene.add(g);
   }
 
   private buildArena(): void {
@@ -578,9 +875,10 @@ export class SceneManager {
     const floorGeo = new THREE.PlaneGeometry(18, 30);
     const floorMat = new THREE.MeshStandardMaterial({
       map: courtTex,
-      roughness: 0.68,
+      roughnessMap: this.courtRoughTex,
+      roughness: 0.72,
       metalness: 0.04,
-      envMapIntensity: 0.25,
+      envMapIntensity: 0.22,
     });
     this.floorMat = floorMat;
     const floor = new THREE.Mesh(floorGeo, floorMat);
@@ -588,14 +886,15 @@ export class SceneManager {
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    const outerFloorMat = new THREE.MeshStandardMaterial({ color: 0x0f1f33, roughness: 0.72, metalness: 0.15 });
+    const outerFloorMat = new THREE.MeshStandardMaterial({ color: 0x0b1526, roughness: 0.82, metalness: 0.12 });
     this.outerFloorMat = outerFloorMat;
-    const outerFloor = new THREE.Mesh(new THREE.PlaneGeometry(60, 66), outerFloorMat);
+    const outerFloor = new THREE.Mesh(new THREE.PlaneGeometry(90, 96), outerFloorMat);
     outerFloor.rotation.x = -Math.PI / 2;
-    outerFloor.position.y = -0.02;
+    outerFloor.position.y = -0.025;
     outerFloor.receiveShadow = true;
     this.scene.add(outerFloor);
 
+    // 精工球网（加粗帆布上包边 + 中央张紧带 + 地面锚座 + 金属法兰网柱与绞盘）
     const netGeo = new THREE.PlaneGeometry(COURT_W + 1.0, NET_H, 24, 6);
     this.netBasePositions = new Float32Array(netGeo.attributes.position.array);
     const netMat = new THREE.MeshStandardMaterial({
@@ -603,7 +902,7 @@ export class SceneManager {
       transparent: true,
       alphaTest: 0.15,
       side: THREE.DoubleSide,
-      roughness: 0.65,
+      roughness: 0.72,
     });
     this.netMesh = new THREE.Mesh(netGeo, netMat);
     this.netMesh.position.set(0, NET_H * 0.5 + 0.04, 0);
@@ -611,77 +910,189 @@ export class SceneManager {
     this.scene.add(this.netMesh);
 
     const topBand = new THREE.Mesh(
-      new THREE.BoxGeometry(COURT_W + 1.05, 0.09, 0.08),
-      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }),
+      new THREE.BoxGeometry(COURT_W + 1.08, 0.105, 0.085),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.55 }),
     );
     topBand.position.set(0, NET_H + 0.06, 0);
     this.scene.add(topBand);
 
-    const postGeo = new THREE.CylinderGeometry(0.11, 0.14, NET_H + 0.32, 16);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.7 });
-    const postRingMat = new THREE.MeshStandardMaterial({ color: 0xf55b00, emissive: 0xf55b00, emissiveIntensity: 1.5 });
+    const centerStrap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.085, NET_H + 0.09, 0.095),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.6 }),
+    );
+    centerStrap.position.set(0, (NET_H + 0.09) * 0.5, 0);
+    this.scene.add(centerStrap);
+    const anchorPlate = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.13, 0.04, 12),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.75 }),
+    );
+    anchorPlate.position.set(0, 0.02, 0);
+    this.scene.add(anchorPlate);
+
+    const postGeo = new THREE.CylinderGeometry(0.1, 0.125, NET_H + 0.36, 16);
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.3, metalness: 0.78 });
+    const postRingMat = new THREE.MeshStandardMaterial({ color: 0xf55b00, emissive: 0xf55b00, emissiveIntensity: 0.9 });
     for (const side of [-1, 1]) {
+      const px = side * (HALF_W + 0.56);
       const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(side * (HALF_W + 0.56), (NET_H + 0.32) * 0.5, 0);
+      post.position.set(px, (NET_H + 0.36) * 0.5, 0);
       post.castShadow = true;
       this.scene.add(post);
 
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.03, 10, 20), postRingMat);
+      const baseFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, 0.08, 16), postMat);
+      baseFlange.position.set(px, 0.04, 0);
+      this.scene.add(baseFlange);
+
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.024, 10, 20), postRingMat);
       ring.rotation.x = Math.PI / 2;
-      ring.position.set(side * (HALF_W + 0.56), NET_H + 0.18, 0);
+      ring.position.set(px, NET_H + 0.2, 0);
       this.scene.add(ring);
+
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), postMat);
+      cap.position.set(px, NET_H + 0.38, 0);
+      this.scene.add(cap);
+
+      const winch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 0.16), postMat);
+      winch.position.set(px + side * 0.11, 0.85, 0);
+      this.scene.add(winch);
     }
 
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x1e334f, roughness: 0.52, metalness: 0.32 });
+    // 围墙挡板（克制细光条 + 高锐度转播广告）
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x16263d, roughness: 0.58, metalness: 0.28 });
     this.wallMat = wallMat;
     const cyanStrip = new THREE.MeshStandardMaterial({
-      color: 0x22d3ee,
-      emissive: 0x00d4ff,
-      emissiveIntensity: 1.65,
+      color: 0x0ea5e9,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.25,
     });
     const orangeStrip = new THREE.MeshStandardMaterial({
-      color: 0xff7b29,
+      color: 0xf55b00,
       emissive: 0xf55b00,
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 1.25,
     });
     this.neonStrips.push(cyanStrip, orangeStrip);
 
-    const adSideTex = this.createAdTexture('MOJHON · 墨将', '#0b192c', '#f55b00');
-    const adSideMat = new THREE.MeshStandardMaterial({ map: adSideTex, roughness: 0.38, emissive: 0x0f172a, emissiveIntensity: 0.35 });
+    const adSideTex = this.createAdTexture('MOJHON · 墨将', 'OVERCLOCK TENNIS ARENA', '#0d192b', '#f55b00');
+    const adSideMat = new THREE.MeshStandardMaterial({ map: adSideTex, roughness: 0.48 });
     for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.35, BACK_WALL_Z * 2), wallMat);
-      wall.position.set(side * (WALL_HALF_W + 0.28), 0.675, 0);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.32, BACK_WALL_Z * 2), wallMat);
+      wall.position.set(side * (WALL_HALF_W + 0.25), 0.66, 0);
       wall.receiveShadow = true;
       this.scene.add(wall);
 
-      const adPanel = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 1.05), adSideMat);
-      adPanel.position.set(side * (WALL_HALF_W - 0.02), 0.72, 0);
-      adPanel.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
-      this.scene.add(adPanel);
+      for (const zp of [-6.8, 6.8]) {
+        const adPanel = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.02), adSideMat);
+        adPanel.position.set(side * (WALL_HALF_W - 0.015), 0.68, zp);
+        adPanel.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+        this.scene.add(adPanel);
+      }
 
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, BACK_WALL_Z * 2), side === -1 ? cyanStrip : orangeStrip);
-      strip.position.set(side * (WALL_HALF_W + 0.02), 1.39, 0);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, BACK_WALL_Z * 2), side === -1 ? cyanStrip : orangeStrip);
+      strip.position.set(side * (WALL_HALF_W + 0.01), 1.35, 0);
       this.scene.add(strip);
     }
 
-    const adBackTex = this.createAdTexture('OVERCLOCK TENNIS', '#0d2238', '#00d4ff');
-    const adBackMat = new THREE.MeshStandardMaterial({ map: adBackTex, roughness: 0.38 });
+    const adBackTex = this.createAdTexture('OVERCLOCK TENNIS', 'PRO GAMEPAD CHAMPIONSHIP', '#0d1d33', '#0ea5e9');
+    const adBackMat = new THREE.MeshStandardMaterial({ map: adBackTex, roughness: 0.48 });
     for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(WALL_HALF_W * 2 + 1.1, 2.5, 0.65), wallMat);
-      wall.position.set(0, 1.25, side * (BACK_WALL_Z + 0.32));
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(WALL_HALF_W * 2 + 1.0, 2.35, 0.6), wallMat);
+      wall.position.set(0, 1.175, side * (BACK_WALL_Z + 0.3));
       wall.receiveShadow = true;
       this.scene.add(wall);
 
-      const adPanel = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 1.4), adBackMat);
-      adPanel.position.set(0, 1.25, side * (BACK_WALL_Z - 0.03));
+      const adPanel = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 1.48), adBackMat);
+      adPanel.position.set(0, 1.18, side * (BACK_WALL_Z - 0.02));
       adPanel.rotation.y = side === -1 ? 0 : Math.PI;
       this.scene.add(adPanel);
 
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(WALL_HALF_W * 2 + 1.1, 0.1, 0.14), side === -1 ? orangeStrip : cyanStrip);
-      strip.position.set(0, 2.54, side * (BACK_WALL_Z + 0.02));
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(WALL_HALF_W * 2 + 1.0, 0.075, 0.1), side === -1 ? orangeStrip : cyanStrip);
+      strip.position.set(0, 2.39, side * (BACK_WALL_Z + 0.01));
       this.scene.add(strip);
     }
 
+    // 裁判高椅与球员休息长椅
+    this.buildUmpireChair();
+    this.buildPlayerBench(-4.6);
+    this.buildPlayerBench(4.6);
+
+    // 4 道横跨看台的巨型拱形钢构穹顶桁架（高悬 y=13~17.5m，绝不遮挡相机）
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x1c2c42, roughness: 0.45, metalness: 0.72 });
+    for (const tz of [-11.5, -3.8, 3.8, 11.5]) {
+      const arch = new THREE.Mesh(
+        new THREE.TorusGeometry(15.2, 0.24, 8, 28, Math.PI),
+        trussMat,
+      );
+      arch.position.set(0, 2.6, tz);
+      this.scene.add(arch);
+
+      const archInner = new THREE.Mesh(
+        new THREE.TorusGeometry(14.3, 0.13, 6, 28, Math.PI),
+        trussMat,
+      );
+      archInner.position.set(0, 2.6, tz);
+      this.scene.add(archInner);
+    }
+    for (const sx of [-10.8, 10.8]) {
+      const ridgeBeam = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 26), trussMat);
+      ridgeBeam.position.set(sx, 12.6, 0);
+      this.scene.add(ridgeBeam);
+    }
+
+    // 4 座斜拉式灯塔 + 顶部矩阵灯箱 + 超柔和径向羽化光晕（零硬直切边）
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.7 });
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0xcbe8ff, emissiveIntensity: 1.55 });
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 256;
+    glowCanvas.height = 256;
+    const gctx = glowCanvas.getContext('2d')!;
+    const rg = gctx.createRadialGradient(128, 128, 4, 128, 128, 124);
+    rg.addColorStop(0.0, 'rgba(255,255,255,0.85)');
+    rg.addColorStop(0.32, 'rgba(255,255,255,0.28)');
+    rg.addColorStop(0.68, 'rgba(255,255,255,0.06)');
+    rg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    gctx.fillStyle = rg;
+    gctx.fillRect(0, 0, 256, 256);
+    const softGlowTex = new THREE.CanvasTexture(glowCanvas);
+    const poolGeo = new THREE.PlaneGeometry(14, 14);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 13.0, 12), pillarMat);
+        pillar.position.set(sx * 15.2, 6.5, sz * 15.2);
+        this.scene.add(pillar);
+
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.22, 0.26), pillarMat);
+        arm.position.set(sx * 13.8, 12.6, sz * 14.2);
+        arm.rotation.y = sx * sz * -0.42;
+        this.scene.add(arm);
+
+        const lampBox = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.56, 0.48), pillarMat);
+        lampBox.position.set(sx * 12.4, 12.3, sz * 13.4);
+        lampBox.lookAt(0, 0, 0);
+        this.scene.add(lampBox);
+
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.34, 0.12), lampMat);
+        lamp.position.set(sx * 12.2, 12.18, sz * 13.2);
+        lamp.lookAt(0, 0, 0);
+        this.scene.add(lamp);
+
+        // 柔和地面溢光光斑，完全替代生硬三角形光锥贴片
+        const coneMat = new THREE.MeshBasicMaterial({
+          map: softGlowTex,
+          color: sx === -1 ? 0x38bdf8 : 0xfb923c,
+          transparent: true,
+          opacity: 0.11,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        this.coneMats.push(coneMat);
+        const pool = new THREE.Mesh(poolGeo, coneMat);
+        pool.rotation.x = -Math.PI / 2;
+        pool.position.set(sx * 3.8, 0.03, sz * 4.8);
+        this.scene.add(pool);
+      }
+    }
+
+    // 端墙上方紧凑型 LED 记分巨幕（落位 y=4.05, z=-14.25，完全位于顶部 2D 转播栏下方，零重影打架）
     this.ledCanvas = document.createElement('canvas');
     this.ledCanvas.width = 512;
     this.ledCanvas.height = 160;
@@ -690,116 +1101,333 @@ export class SceneManager {
     this.ledTexture.colorSpace = THREE.SRGBColorSpace;
     this.updateScoreboard(0, 0, 0, '超频网球');
 
-    const ledBox = new THREE.Mesh(
-      new THREE.BoxGeometry(6.8, 2.05, 0.45),
-      new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.35, metalness: 0.7 }),
-    );
-    ledBox.position.set(0, 6.2, -14.8);
+    const ledMatFrame = new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.36, metalness: 0.78 });
+    const ledBox = new THREE.Mesh(new THREE.BoxGeometry(5.8, 1.82, 0.42), ledMatFrame);
+    ledBox.position.set(0, 4.05, -14.25);
     this.ledGroup.add(ledBox);
 
     const ledScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.4, 1.75),
+      new THREE.PlaneGeometry(5.42, 1.52),
       new THREE.MeshBasicMaterial({ map: this.ledTexture }),
     );
-    ledScreen.position.set(0, 6.2, -14.55);
+    ledScreen.position.set(0, 4.05, -14.02);
     this.ledGroup.add(ledScreen);
-    this.scene.add(this.ledGroup);
 
-    const pillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 11.5, 12);
-    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.65 });
-    const lampMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0xbae6fd, emissiveIntensity: 2.0 });
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-        pillar.position.set(sx * 9.8, 5.75, sz * 13.8);
-        this.scene.add(pillar);
-        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.28, 0.42), lampMat);
-        lamp.position.set(sx * 9.2, 10.6, sz * 13.2);
-        lamp.lookAt(0, 0, 0);
-        this.scene.add(lamp);
-      }
+    for (const sx of [-1.8, 1.8]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.2, 8), ledMatFrame);
+      post.position.set(sx, 2.5, -14.25);
+      this.ledGroup.add(post);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.48, 0.28), sx < 0 ? cyanStrip : orangeStrip);
+      wing.position.set(sx < 0 ? -2.98 : 2.98, 4.05, -14.18);
+      this.ledGroup.add(wing);
     }
+    this.scene.add(this.ledGroup);
+  }
+
+  private buildThemeProps(): void {
+    const neonG = new THREE.Group();
+    const iceG = new THREE.Group();
+    const volcanoG = new THREE.Group();
+
+    // 霓虹主馆：远景城际剪影天际线 + 顶部科技装饰环
+    const bldgMat = new THREE.MeshStandardMaterial({ color: 0x0f1b2f, roughness: 0.78, metalness: 0.35 });
+    for (let i = 0; i < 20; i++) {
+      const angle = (i / 20) * Math.PI * 2;
+      const rad = 36 + (i % 3) * 5;
+      const bh = 9 + ((i * 7) % 13);
+      const bw = 3.2 + (i % 4) * 1.1;
+      const b = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bw * 0.8), bldgMat);
+      b.position.set(Math.cos(angle) * rad, bh * 0.5 - 0.5, Math.sin(angle) * rad);
+      b.lookAt(0, bh * 0.5, 0);
+      neonG.add(b);
+    }
+    for (const sx of [-1, 1]) {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.45, 0.075, 8, 28),
+        new THREE.MeshBasicMaterial({ color: sx === -1 ? 0x0ea5e9 : 0xf55b00, transparent: true, opacity: 0.52 }),
+      );
+      ring.position.set(sx * 11.5, 5.2, -19.5);
+      neonG.add(ring);
+    }
+
+    // 极地冰川馆：多面体切面冰晶簇（flatShading 强化折射棱角，大小错落）
+    const iceMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.42,
+      roughness: 0.16,
+      metalness: 0.25,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const iceMatLight = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.25,
+      roughness: 0.12,
+      metalness: 0.22,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.82,
+    });
+    const iceCoords: Array<[number, number, number, number]> = [
+      [-18.5, -10, 4.8, 1.2], [-20.0, -3, 6.4, 1.5], [-18.8, 6, 4.2, 1.1],
+      [18.5, -10, 5.2, 1.3], [20.2, -2, 6.8, 1.6], [18.8, 7, 4.5, 1.1],
+      [-10.5, -20.5, 6.2, 1.4], [-4.8, -21.5, 4.8, 1.15], [0, -23.0, 7.6, 1.8],
+      [5.2, -21.5, 5.1, 1.2], [11.0, -20.5, 6.0, 1.4],
+    ];
+    for (let i = 0; i < iceCoords.length; i++) {
+      const [x, z, h, r] = iceCoords[i];
+      const cluster = new THREE.Group();
+      const main = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), i % 2 === 0 ? iceMat : iceMatLight);
+      main.position.y = h * 0.45;
+      main.rotation.z = (x > 0 ? -1 : 1) * 0.14;
+      main.rotation.y = i * 0.7;
+      cluster.add(main);
+      const sub = new THREE.Mesh(new THREE.OctahedronGeometry(r * 0.65, 0), iceMatLight);
+      sub.scale.set(0.75, h * 0.28, 0.75);
+      sub.position.set(r * 0.65, h * 0.22, 0.35);
+      sub.rotation.z = -0.35;
+      cluster.add(sub);
+      cluster.position.set(x, 0, z);
+      iceG.add(cluster);
+    }
+    iceG.visible = false;
+
+    // 熔岩火山馆：硬朗黑曜石六棱玄武岩柱 + 灼亮熔岩裂隙环与底部裂缝带
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x161113,
+      roughness: 0.56,
+      metalness: 0.38,
+      flatShading: true,
+    });
+    const lavaMat = new THREE.MeshStandardMaterial({
+      color: 0xfb923c,
+      emissive: 0xff4500,
+      emissiveIntensity: 1.75,
+      roughness: 0.3,
+    });
+    const rockCoords: Array<[number, number, number, number]> = [
+      [-18, -11, 5.2, 1.35], [-19.8, -2, 6.8, 1.65], [-18.2, 6, 4.6, 1.3],
+      [18, -11, 5.6, 1.4], [19.8, -2, 7.2, 1.7], [18.2, 6, 4.8, 1.3],
+      [-10.2, -20.5, 6.8, 1.7], [-5.2, -21.2, 4.8, 1.25], [0, -23.2, 8.2, 2.05],
+      [5.4, -21.2, 5.2, 1.3], [10.6, -20.5, 6.6, 1.65],
+    ];
+    for (const [x, z, h, r] of rockCoords) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.72, r, h, 6), rockMat);
+      col.position.set(x, h * 0.46, z);
+      volcanoG.add(col);
+      const seam = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.91, r * 0.96, 0.24, 6), lavaMat);
+      seam.position.set(x, h * 0.28, z);
+      volcanoG.add(seam);
+      const lavaRing = new THREE.Mesh(new THREE.RingGeometry(r * 0.96, r * 1.48, 6), lavaMat);
+      lavaRing.rotation.x = -Math.PI / 2;
+      lavaRing.position.set(x, 0.08, z);
+      volcanoG.add(lavaRing);
+    }
+    volcanoG.visible = false;
+
+    this.themePropGroups = { neon: neonG, ice: iceG, volcano: volcanoG };
+    this.scene.add(neonG, iceG, volcanoG);
+
+    // 轻量主题环境微粒（雪粒 / 火山余烬 / 霓虹浮尘）
+    const moteMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.42 });
+    this.ambientMotes = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.065, 0), moteMat, this.ambientMoteCount);
+    for (let i = 0; i < this.ambientMoteCount; i++) {
+      this.ambientMotePos.push(
+        new THREE.Vector3((Math.random() - 0.5) * 32, 0.8 + Math.random() * 11, (Math.random() - 0.5) * 32),
+      );
+      this.ambientMoteVel.push(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.25 + Math.random() * 0.45, (Math.random() - 0.5) * 0.4));
+    }
+    this.scene.add(this.ambientMotes);
   }
 
   private buildCrowd(): void {
-    const standMat = new THREE.MeshStandardMaterial({ color: 0x172b45, roughness: 0.8 });
+    // 精工双色阶梯看台 + 前排磨砂玻璃护栏 + 后背挡风墙 + 顶棚悬挑檐 + 独立体育馆折椅
+    const standMatA = new THREE.MeshStandardMaterial({ color: 0x142238, roughness: 0.82 });
+    const standMatB = new THREE.MeshStandardMaterial({ color: 0x1c2e48, roughness: 0.78 });
+    const railMetal = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.32, metalness: 0.78 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x93c5fd,
+      roughness: 0.16,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.22,
+    });
+    const chairMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.56, metalness: 0.18 });
+    const bannerTex = this.createAdTexture('MOJHON OPEN', 'PLAY WITH PRECISION', '#0b1628', '#f55b00');
+    const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.52 });
+
+    const seatCoords: Array<{ x: number; y: number; z: number; side: number }> = [];
     for (const side of [-1, 1]) {
       for (let tier = 0; tier < 3; tier++) {
-        const step = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.9, 25), standMat);
-        step.position.set(side * (9.2 + tier * 1.35), 0.45 + tier * 0.9, 0);
+        const tx = side * (10.8 + tier * 1.4);
+        const th = 0.88;
+        const step = new THREE.Mesh(new THREE.BoxGeometry(1.4, th, 26), tier % 2 === 0 ? standMatA : standMatB);
+        step.position.set(tx, th * 0.5 + tier * th, 0);
+        step.receiveShadow = true;
         this.scene.add(step);
+
+        // 踏步防滑金属前缘
+        const edge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 26), railMetal);
+        edge.position.set(tx - side * 0.68, (tier + 1) * th + 0.01, 0);
+        this.scene.add(edge);
       }
-    }
 
-    const jerseyPalette = [0xf55b00, 0x00d4ff, 0x38bdf8, 0xfacc15, 0x34d399, 0xf472b6, 0xf1f5f9, 0x334155];
-    const skinPalette = [0xffdfc4, 0xf5c7a1, 0xe6b289];
-    const hairPalette = [0x1e293b, 0x451a03, 0x0f172a, 0xf55b00, 0x0284c7, 0xcbd5e1];
-    const stickPalette = [0xff7a00, 0xfef08a];
+      // 前排磨砂玻璃护栏与不锈钢立柱（留足 2.15m 场边独立通道给裁判高椅与长椅）
+      const railX = side * 10.12;
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.65, 25.8), glassMat);
+      glass.position.set(railX, 1.24, 0);
+      this.scene.add(glass);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 26), railMetal);
+      topRail.position.set(railX, 1.58, 0);
+      this.scene.add(topRail);
+      for (let z = -12; z <= 12; z += 4) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.72, 0.08), railMetal);
+        post.position.set(railX, 1.22, z);
+        this.scene.add(post);
+      }
 
-    const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.56, metalness: 0.04, envMapIntensity: 0.3 });
-    const skinMat = new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.0, envMapIntensity: 0.25 });
-    const hairMat = new THREE.MeshStandardMaterial({ roughness: 0.52, metalness: 0.06, envMapIntensity: 0.3 });
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-    const stickMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      // 后背挡风墙与悬挑顶棚
+      const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 3.8, 26.4), standMatA);
+      backWall.position.set(side * 14.65, 3.6, 0);
+      this.scene.add(backWall);
 
-    this.crowdTorsoMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.17, 0.23, 0.44, 10), bodyMat, this.crowdCount);
-    this.crowdHeadMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 12, 10), skinMat, this.crowdCount);
-    this.crowdHairMesh = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.24, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      hairMat,
-      this.crowdCount,
-    );
-    this.crowdVisorMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.26, 0.05, 0.16), hairMat, this.crowdCount);
-    this.crowdEyeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.044, 6, 6), eyeMat, this.crowdCount * 2);
-    const armGeo = new THREE.CapsuleGeometry(0.062, 0.24, 5, 8);
-    this.crowdArmLMesh = new THREE.InstancedMesh(armGeo, bodyMat, this.crowdCount);
-    this.crowdArmRMesh = new THREE.InstancedMesh(armGeo, bodyMat, this.crowdCount);
-    this.crowdStickMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 6), stickMat, this.crowdCount);
+      const banner = new THREE.Mesh(new THREE.PlaneGeometry(14, 1.15), bannerMat);
+      banner.position.set(side * 14.42, 4.35, 0);
+      banner.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+      this.scene.add(banner);
 
-    const col = new THREE.Color();
-    let idx = 0;
-    for (const side of [-1, 1]) {
+      const overhang = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.18, 26.6), standMatB);
+      overhang.position.set(side * 13.35, 5.55, 0);
+      overhang.rotation.z = side * 0.12;
+      this.scene.add(overhang);
+
+      // 计算 54 个席位/侧（跳过中央走道，自然分布）
       for (let tier = 0; tier < 3; tier++) {
-        for (let row = 0; row < 16; row++) {
-          if (idx >= this.crowdCount) break;
-          const x = side * (9.2 + tier * 1.35) + (Math.random() - 0.5) * 0.22;
-          const yBase = 0.9 + tier * 0.9;
-          const z = -10.5 + row * 1.4 + (Math.random() - 0.5) * 0.25;
-          this.crowdBasePos.push(new THREE.Vector3(x, yBase, z));
-          this.crowdPhases.push(Math.random() * Math.PI * 2);
-          this.crowdScales.push(0.92 + Math.random() * 0.18);
-          this.crowdHasCap.push((idx * 7 + tier) % 5 < 2);
-          this.crowdHasStick.push((idx + tier + row) % 2 === 0);
-
-          col.setHex(jerseyPalette[(idx + tier * 3) % jerseyPalette.length]);
-          this.crowdTorsoMesh.setColorAt(idx, col);
-          this.crowdArmLMesh.setColorAt(idx, col);
-          this.crowdArmRMesh.setColorAt(idx, col);
-
-          col.setHex(skinPalette[idx % skinPalette.length]);
-          this.crowdHeadMesh.setColorAt(idx, col);
-
-          const hairHex = hairPalette[(idx * 3 + tier) % hairPalette.length];
-          col.setHex(hairHex);
-          this.crowdHairMesh.setColorAt(idx, col);
-          this.crowdVisorMesh.setColorAt(idx, col);
-
-          col.setHex(stickPalette[side === -1 ? 1 : 0]);
-          this.crowdStickMesh.setColorAt(idx, col);
-          idx++;
+        const yBase = (tier + 1) * 0.88;
+        const xBase = side * (10.8 + tier * 1.4);
+        for (let r = 0; r < 18; r++) {
+          const z = -11.4 + r * 1.28 + (r >= 9 ? 1.1 : 0);
+          seatCoords.push({ x: xBase, y: yBase, z, side });
         }
       }
     }
 
+    // 独立体育馆折椅（座垫 + 弧形靠背）
+    const seatBaseMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.46, 0.12, 0.5), chairMat, seatCoords.length);
+    const seatBackMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 0.42, 0.48), chairMat, seatCoords.length);
+    for (let i = 0; i < seatCoords.length; i++) {
+      const s = seatCoords[i];
+      this._cPos.set(s.x, s.y + 0.18, s.z);
+      this._cEuler.set(0, 0, 0);
+      this._cQuat.setFromEuler(this._cEuler);
+      this._cScale.set(1, 1, 1);
+      this._cFinalMat.compose(this._cPos, this._cQuat, this._cScale);
+      seatBaseMesh.setMatrixAt(i, this._cFinalMat);
+
+      this._cPos.set(s.x + s.side * 0.24, s.y + 0.42, s.z);
+      this._cFinalMat.compose(this._cPos, this._cQuat, this._cScale);
+      seatBackMesh.setMatrixAt(i, this._cFinalMat);
+    }
+    this.scene.add(seatBaseMesh, seatBackMesh);
+
+    const jerseyPalette = [0xf55b00, 0x0ea5e9, 0x38bdf8, 0xeab308, 0x10b981, 0xec4899, 0xe2e8f0, 0x334155, 0x6366f1];
+    const pantsPalette = [0x0f172a, 0x1e293b, 0x334155, 0x1e3a5f];
+    const skinPalette = [0xfadcc2, 0xf2c6a0, 0xe3b18a];
+    const hairPalette = [0x1e293b, 0x3b1f0e, 0x0f172a, 0xc2410c, 0x0369a1, 0x94a3b8];
+    const stickPalette = [0x38bdf8, 0xf97316];
+
+    const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.64, metalness: 0.04, envMapIntensity: 0.22 });
+    const collarMat = new THREE.MeshStandardMaterial({ roughness: 0.56, metalness: 0.06, envMapIntensity: 0.22 });
+    const skinMat = new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.0, envMapIntensity: 0.18 });
+    const hairMat = new THREE.MeshStandardMaterial({ roughness: 0.58, metalness: 0.08, envMapIntensity: 0.22 });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    const cheekMat = new THREE.MeshBasicMaterial({ color: 0xf472b6, transparent: true, opacity: 0.52 });
+    const stickMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const gripMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
+
+    // 手臂原点平移到肩关节顶端，挥臂旋转时绝不脱节飘在胸前
+    const armGeo = new THREE.CapsuleGeometry(0.056, 0.22, 5, 8);
+    armGeo.translate(0, -0.14, 0);
+
+    this.crowdLegsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.32, 0.22, 0.34), bodyMat, this.crowdCount);
+    this.crowdTorsoMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.20, 0.38, 10), bodyMat, this.crowdCount);
+    this.crowdCollarMesh = new THREE.InstancedMesh(new THREE.TorusGeometry(0.14, 0.032, 6, 12), collarMat, this.crowdCount);
+    this.crowdHeadMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.21, 14, 12), skinMat, this.crowdCount);
+    this.crowdHairMesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.228, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      hairMat,
+      this.crowdCount,
+    );
+    // 每人最多 2 个头饰件（双侧丸子球 / 耳机左右耳罩 / 鸭舌帽檐）
+    this.crowdAccessoryMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.085, 8, 8), hairMat, this.crowdCount * 2);
+    this.crowdEyeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.036, 6, 6), eyeMat, this.crowdCount * 2);
+    this.crowdCheekMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.032, 6, 6), cheekMat, this.crowdCount * 2);
+    this.crowdArmLMesh = new THREE.InstancedMesh(armGeo, bodyMat, this.crowdCount);
+    this.crowdArmRMesh = new THREE.InstancedMesh(armGeo, bodyMat, this.crowdCount);
+    this.crowdHandLMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.056, 8, 8), skinMat, this.crowdCount);
+    this.crowdHandRMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.056, 8, 8), skinMat, this.crowdCount);
+    this.crowdStickMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 6), stickMat, this.crowdCount);
+    this.crowdStickGripMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.036, 0.036, 0.12, 6), gripMat, this.crowdCount);
+
+    const col = new THREE.Color();
+    for (let i = 0; i < this.crowdCount; i++) {
+      const sc = seatCoords[i % seatCoords.length];
+      const jitterX = (((i * 37) % 100) / 100 - 0.5) * 0.14;
+      const jitterZ = (((i * 53) % 100) / 100 - 0.5) * 0.16;
+      this.crowdBasePos.push(new THREE.Vector3(sc.x + jitterX, sc.y + 0.12, sc.z + jitterZ));
+      this.crowdPhases.push(((i * 19) % 628) / 100);
+      this.crowdScales.push(0.90 + ((i * 29) % 18) / 100);
+      this.crowdBaseYaw.push(sc.side < 0 ? Math.PI / 2 : -Math.PI / 2);
+      this.crowdHeadStyle.push(i % 4);
+      this.crowdHasStick.push((i * 5 + sc.side) % 2 === 0);
+
+      col.setHex(pantsPalette[i % pantsPalette.length]);
+      this.crowdLegsMesh.setColorAt(i, col);
+
+      const jHex = jerseyPalette[(i * 3 + Math.floor(i / 18)) % jerseyPalette.length];
+      col.setHex(jHex);
+      this.crowdTorsoMesh.setColorAt(i, col);
+      this.crowdArmLMesh.setColorAt(i, col);
+      this.crowdArmRMesh.setColorAt(i, col);
+
+      col.setHex(i % 2 === 0 ? 0xf1f5f9 : 0x0ea5e9);
+      this.crowdCollarMesh.setColorAt(i, col);
+
+      col.setHex(skinPalette[i % skinPalette.length]);
+      this.crowdHeadMesh.setColorAt(i, col);
+      this.crowdHandLMesh.setColorAt(i, col);
+      this.crowdHandRMesh.setColorAt(i, col);
+
+      const hHex = hairPalette[(i * 7 + 1) % hairPalette.length];
+      col.setHex(hHex);
+      this.crowdHairMesh.setColorAt(i, col);
+      const accHex = i % 4 === 3 ? 0xf55b00 : hHex;
+      col.setHex(accHex);
+      this.crowdAccessoryMesh.setColorAt(i * 2, col);
+      this.crowdAccessoryMesh.setColorAt(i * 2 + 1, col);
+
+      col.setHex(stickPalette[sc.side === -1 ? 0 : 1]);
+      this.crowdStickMesh.setColorAt(i, col);
+    }
+
     const meshes = [
+      this.crowdLegsMesh,
       this.crowdTorsoMesh,
+      this.crowdCollarMesh,
       this.crowdHeadMesh,
       this.crowdHairMesh,
-      this.crowdVisorMesh,
+      this.crowdAccessoryMesh,
       this.crowdEyeMesh,
+      this.crowdCheekMesh,
       this.crowdArmLMesh,
       this.crowdArmRMesh,
+      this.crowdHandLMesh,
+      this.crowdHandRMesh,
       this.crowdStickMesh,
+      this.crowdStickGripMesh,
     ];
     for (const m of meshes) {
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
@@ -813,114 +1441,212 @@ export class SceneManager {
     const cheer = this.crowdCheerTimer > 0;
     if (cheer) this.crowdCheerTimer = Math.max(0, this.crowdCheerTimer - dt);
     const excited = cheer || this.feverLevel > 0;
-    const bounceAmp = cheer ? 0.28 : this.feverLevel >= 2 ? 0.22 : this.feverLevel === 1 ? 0.15 : 0.05;
-    const bounceFreq = cheer ? 11.0 : this.feverLevel >= 2 ? 9.5 : this.feverLevel === 1 ? 6.8 : 2.6;
+
+    // 实时平滑追踪球 Z 坐标，让全场观众自然转头观赛
+    const targetTrack = this.crowdBallTrackZ !== null ? this.crowdBallTrackZ : Math.sin(this.elapsed * 0.45) * 4.0;
+    this.crowdLookZ += (targetTrack - this.crowdLookZ) * Math.min(1, dt * 4.5 + 0.02);
+
+    const cheerWaveProg = cheer ? (1.8 - this.crowdCheerTimer) * 18 : -999;
 
     for (let i = 0; i < this.crowdCount; i++) {
       const bp = this.crowdBasePos[i];
       const phase = this.crowdPhases[i];
       const sc = this.crowdScales[i];
-      const yaw = bp.x < 0 ? Math.PI / 2 : -Math.PI / 2;
-      const bounce = Math.abs(Math.sin(this.elapsed * bounceFreq + phase)) * bounceAmp;
+      const baseYaw = this.crowdBaseYaw[i];
+
+      // 墨西哥人浪（得分/欢呼沿 Z 轴传播）
+      const waveDist = Math.abs(bp.z - (this.crowdCheerOriginZ + (cheer ? cheerWaveProg - 12 : -999)));
+      const mexWave = cheer ? Math.max(0, 1 - waveDist / 5.5) : 0;
+      const bounce = excited
+        ? mexWave * 0.36 + Math.abs(Math.sin(this.elapsed * (this.feverLevel >= 2 ? 9.5 : 6.8) + phase)) * (cheer ? 0.14 : 0.12)
+        : Math.abs(Math.sin(this.elapsed * 2.2 + phase)) * 0.03;
 
       this._cPos.set(bp.x, bp.y + bounce, bp.z);
-      this._cEuler.set(0, yaw, 0);
+      this._cEuler.set(0, baseYaw, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cScale.set(sc, sc, sc);
       this._cBaseMat.compose(this._cPos, this._cQuat, this._cScale);
 
-      this._cPos.set(0, 0.24, 0);
+      // 坐姿裤腿
+      this._cPos.set(0, 0.10, 0.08);
       this._cEuler.set(0, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cScale.set(1, 1, 1);
+      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
+      this.crowdLegsMesh.setMatrixAt(i, this._cFinalMat);
+
+      // 上衣躯干
+      this._cPos.set(0, 0.34, 0);
       this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdTorsoMesh.setMatrixAt(i, this._cFinalMat);
 
-      this._cPos.set(0, 0.64, 0.01);
-      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
-      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
-      this.crowdHeadMesh.setMatrixAt(i, this._cFinalMat);
-
-      this._cPos.set(0, 0.655, -0.015);
-      this._cEuler.set(-0.24, 0, 0);
+      // 撞色衣领
+      this._cPos.set(0, 0.51, 0);
+      this._cEuler.set(Math.PI / 2, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
+      this.crowdCollarMesh.setMatrixAt(i, this._cFinalMat);
+
+      // 计算观众转头看球的偏航角
+      const dz = this.crowdLookZ - bp.z;
+      const dx = -bp.x;
+      const targetLookYaw = Math.atan2(dx, dz) - baseYaw;
+      const clampedHeadYaw = THREE.MathUtils.clamp(((targetLookYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI, -0.55, 0.55);
+
+      this._cPos.set(0, 0.69, 0.01);
+      this._cEuler.set(0, clampedHeadYaw, 0);
+      this._cQuat.setFromEuler(this._cEuler);
+      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+      this._cHeadMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
+      this.crowdHeadMesh.setMatrixAt(i, this._cHeadMat);
+
+      // 发型帽子
+      this._cPos.set(0, 0.02, -0.012);
+      this._cEuler.set(-0.22, 0, 0);
+      this._cQuat.setFromEuler(this._cEuler);
+      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+      this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
       this.crowdHairMesh.setMatrixAt(i, this._cFinalMat);
 
-      if (this.crowdHasCap[i]) {
-        this._cPos.set(0, 0.72, 0.19);
-        this._cEuler.set(0.08, 0, 0);
+      // 4 种随机头饰（0=短发隐藏 1=双丸子 2=鸭舌帽前檐 3=电竞耳机耳罩）
+      const style = this.crowdHeadStyle[i];
+      if (style === 1) {
+        this._cEuler.set(0, 0, 0);
         this._cQuat.setFromEuler(this._cEuler);
         this._cScale.set(1, 1, 1);
-      } else {
-        this._cPos.set(0, -10, 0);
+        this._cPos.set(-0.2, 0.16, -0.06);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2, this._cFinalMat);
+        this._cPos.set(0.2, 0.16, -0.06);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
+      } else if (style === 2) {
+        this._cEuler.set(0.12, 0, 0);
+        this._cQuat.setFromEuler(this._cEuler);
+        this._cScale.set(1.5, 0.28, 1.1);
+        this._cPos.set(0, 0.09, 0.19);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2, this._cFinalMat);
         this._cScale.set(0, 0, 0);
+        this._cPos.set(0, -10, 0);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
+      } else if (style === 3) {
+        this._cEuler.set(0, 0, 0);
+        this._cQuat.setFromEuler(this._cEuler);
+        this._cScale.set(0.55, 1.0, 0.9);
+        this._cPos.set(-0.22, 0.01, 0.0);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2, this._cFinalMat);
+        this._cPos.set(0.22, 0.01, 0.0);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
+      } else {
+        this._cScale.set(0, 0, 0);
+        this._cPos.set(0, -10, 0);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2, this._cFinalMat);
+        this.crowdAccessoryMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
       }
-      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
-      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
-      this.crowdVisorMesh.setMatrixAt(i, this._cFinalMat);
 
+      // 眼睛与腮红（绑定到头部矩阵，随转头同步运动）
       this._cEuler.set(0, 0, 0);
       this._cQuat.setFromEuler(this._cEuler);
       this._cScale.set(1, 1, 1);
-      this._cPos.set(-0.075, 0.64, 0.205);
-      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
-      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
-      this.crowdEyeMesh.setMatrixAt(i * 2, this._cFinalMat);
+      for (const [k, ex] of [[0, -0.072], [1, 0.072]] as Array<[number, number]>) {
+        this._cPos.set(ex, 0.0, 0.195);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdEyeMesh.setMatrixAt(i * 2 + k, this._cFinalMat);
 
-      this._cPos.set(0.075, 0.64, 0.205);
-      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
-      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
-      this.crowdEyeMesh.setMatrixAt(i * 2 + 1, this._cFinalMat);
+        this._cPos.set(ex * 1.48, -0.048, 0.175);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cHeadMat, this._cPartMat);
+        this.crowdCheekMesh.setMatrixAt(i * 2 + k, this._cFinalMat);
+      }
 
-      const wave = Math.sin(this.elapsed * (excited ? (this.feverLevel >= 2 ? 15 : 12.5) : 3.2) + phase);
-      const armRaiseL = excited ? 2.45 + wave * 0.35 : 0.25 + wave * 0.16;
-      const armRaiseR = excited ? 2.45 - wave * 0.35 : this.crowdHasStick[i] ? 1.85 + wave * 0.5 : 0.25 - wave * 0.16;
+      // 肩关节枢轴左右臂 + 肤色小手 + 双节应援荧光棒
+      const wave = Math.sin(this.elapsed * (excited ? 12.0 : 2.8) + phase);
+      const liftL = excited ? 2.45 + mexWave * 0.4 + wave * 0.3 : 0.25 + wave * 0.14;
+      const liftR = excited ? 2.45 + mexWave * 0.4 - wave * 0.3 : this.crowdHasStick[i] ? 1.85 + wave * 0.4 : 0.25 - wave * 0.14;
 
-      const lx = -0.24 - Math.sin(armRaiseL) * 0.08;
-      const ly = 0.36 + (excited ? 0.16 : 0.0) - Math.cos(armRaiseL) * 0.08;
-      this._cPos.set(lx, ly, 0.03);
-      this._cEuler.set(0, 0, -armRaiseL);
+      this._cPos.set(-0.20, 0.47, 0.02);
+      this._cEuler.set(0.18, 0, -liftL);
       this._cQuat.setFromEuler(this._cEuler);
+      this._cScale.set(1, 1, 1);
       this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdArmLMesh.setMatrixAt(i, this._cFinalMat);
 
-      const rx = 0.24 + Math.sin(armRaiseR) * 0.08;
-      const ry = 0.36 + (cheer || this.crowdHasStick[i] ? 0.14 : 0.0) - Math.cos(armRaiseR) * 0.08;
-      this._cPos.set(rx, ry, 0.04);
-      this._cEuler.set(0, 0, armRaiseR);
+      this._cPos.set(0, -0.28, 0);
+      this._cEuler.set(0, 0, 0);
+      this._cQuat.setFromEuler(this._cEuler);
+      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+      this._cFinalMat.multiply(this._cPartMat);
+      this.crowdHandLMesh.setMatrixAt(i, this._cFinalMat);
+
+      this._cPos.set(0.20, 0.47, 0.02);
+      this._cEuler.set(0.18, 0, liftR);
       this._cQuat.setFromEuler(this._cEuler);
       this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
       this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
       this.crowdArmRMesh.setMatrixAt(i, this._cFinalMat);
 
+      this._cPos.set(0, -0.28, 0);
+      this._cEuler.set(0, 0, 0);
+      this._cQuat.setFromEuler(this._cEuler);
+      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+      this._cFinalMat.multiply(this._cPartMat);
+      this.crowdHandRMesh.setMatrixAt(i, this._cFinalMat);
+
       if (this.crowdHasStick[i]) {
-        const sx = rx + Math.sin(armRaiseR) * 0.2;
-        const sy = ry - Math.cos(armRaiseR) * 0.2 + 0.18;
-        this._cPos.set(sx, sy, 0.11);
-        this._cEuler.set(0.18, 0, armRaiseR * 0.65);
+        this._cPos.set(0, -0.02, 0.04);
+        this._cEuler.set(Math.PI * 0.42, 0, 0);
         this._cQuat.setFromEuler(this._cEuler);
-        this._cScale.set(1, 1, 1);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiply(this._cPartMat);
+        this.crowdStickGripMesh.setMatrixAt(i, this._cFinalMat);
+
+        this._cPos.set(0, 0.25, 0);
+        this._cEuler.set(0, 0, 0);
+        this._cQuat.setFromEuler(this._cEuler);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiply(this._cPartMat);
+        this.crowdStickMesh.setMatrixAt(i, this._cFinalMat);
       } else {
         this._cPos.set(0, -10, 0);
         this._cScale.set(0, 0, 0);
+        this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
+        this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
+        this.crowdStickGripMesh.setMatrixAt(i, this._cFinalMat);
+        this.crowdStickMesh.setMatrixAt(i, this._cFinalMat);
       }
-      this._cPartMat.compose(this._cPos, this._cQuat, this._cScale);
-      this._cFinalMat.multiplyMatrices(this._cBaseMat, this._cPartMat);
-      this.crowdStickMesh.setMatrixAt(i, this._cFinalMat);
     }
 
+    this.crowdLegsMesh.instanceMatrix.needsUpdate = true;
     this.crowdTorsoMesh.instanceMatrix.needsUpdate = true;
+    this.crowdCollarMesh.instanceMatrix.needsUpdate = true;
     this.crowdHeadMesh.instanceMatrix.needsUpdate = true;
     this.crowdHairMesh.instanceMatrix.needsUpdate = true;
-    this.crowdVisorMesh.instanceMatrix.needsUpdate = true;
+    this.crowdAccessoryMesh.instanceMatrix.needsUpdate = true;
     this.crowdEyeMesh.instanceMatrix.needsUpdate = true;
+    this.crowdCheekMesh.instanceMatrix.needsUpdate = true;
     this.crowdArmLMesh.instanceMatrix.needsUpdate = true;
     this.crowdArmRMesh.instanceMatrix.needsUpdate = true;
+    this.crowdHandLMesh.instanceMatrix.needsUpdate = true;
+    this.crowdHandRMesh.instanceMatrix.needsUpdate = true;
     this.crowdStickMesh.instanceMatrix.needsUpdate = true;
+    this.crowdStickGripMesh.instanceMatrix.needsUpdate = true;
   }
 
   // 2D 地面落点有效区边界框 + 动态十字投影坐标线（支持对方半场前后左右自由瞄准）
@@ -1193,12 +1919,12 @@ export class SceneManager {
         samples: 0,
       });
       this.composer = new EffectComposer(this.renderer, rt);
-      // 半分辨率 Bloom 降采样，双相机分屏仅运行 1 次（高阈值 1.15 / 强度 0.24 防球场雾化）
+      // 半分辨率 Bloom 降采样，双相机分屏仅运行 1 次（高阈值 1.55 / 轻强度 0.18，确保白色角色与球网零泛光刺眼）
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(this.width * 0.5)), Math.max(1, Math.floor(this.height * 0.5))),
-        0.24,
-        0.25,
-        1.15,
+        0.18,
+        0.22,
+        1.55,
       );
       const outputPass = new OutputPass();
       this.composer.addPass(this.bloomPass);
@@ -1350,34 +2076,42 @@ export class SceneManager {
     const ctx = this.ledCtx;
     const w = this.ledCanvas.width;
     const h = this.ledCanvas.height;
-    ctx.fillStyle = '#071222';
+    ctx.fillStyle = '#08111f';
     ctx.fillRect(0, 0, w, h);
 
-    ctx.strokeStyle = '#00d4ff';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(6, 6, w - 12, h - 12);
+    // 顶部细竞技条
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(0, 0, w * 0.5, 6);
+    ctx.fillStyle = '#f55b00';
+    ctx.fillRect(w * 0.5, 0, w * 0.5, 6);
 
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(4, 10, w - 8, h - 14);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 20px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(label, w * 0.5, 36);
 
-    ctx.fillStyle = '#00d4ff';
-    ctx.font = 'bold 74px system-ui, sans-serif';
-    ctx.fillText(String(p1Score), w * 0.25, 118);
+    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    ctx.beginPath();
+    ctx.moveTo(w * 0.5, 50);
+    ctx.lineTo(w * 0.5, h - 18);
+    ctx.stroke();
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 46px system-ui, sans-serif';
-    ctx.fillText(':', w * 0.5, 110);
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 72px system-ui, sans-serif';
+    ctx.fillText(String(p1Score), w * 0.25, 120);
 
     ctx.fillStyle = '#f55b00';
-    ctx.font = 'bold 74px system-ui, sans-serif';
-    ctx.fillText(String(p2Score), w * 0.75, 118);
+    ctx.font = '700 72px system-ui, sans-serif';
+    ctx.fillText(String(p2Score), w * 0.75, 120);
 
     if (rally >= 2) {
-      ctx.fillStyle = rally >= 8 ? '#facc15' : '#fb923c';
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.fillText(`${rally} 连击`, w * 0.5, 144);
+      ctx.fillStyle = rally >= 8 ? '#fbbf24' : '#e2e8f0';
+      ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillText(`${rally} 连拍`, w * 0.5, 146);
     }
     this.ledTexture.needsUpdate = true;
   }
@@ -1388,8 +2122,17 @@ export class SceneManager {
     this.netRippleTime = 0;
   }
 
-  public triggerCrowdCheer(duration = 1.4): void {
+  public triggerCrowdCheer(duration = 1.8): void {
     this.crowdCheerTimer = Math.max(this.crowdCheerTimer, duration);
+    this.crowdCheerOriginZ = 0;
+  }
+
+  public setBallTrackZ(z: number | null): void {
+    this.crowdBallTrackZ = z;
+  }
+
+  public setJumbotronVisible(visible: boolean): void {
+    this.ledGroup.visible = visible;
   }
 
   public setCourtTheme(theme: CourtThemeId): void {
@@ -1398,51 +2141,63 @@ export class SceneManager {
     if (!this.courtTextures[theme]) {
       this.courtTextures[theme] = this.createCourtTexture(theme);
     }
+    if (!this.skyTextures[theme]) {
+      this.skyTextures[theme] = this.createSkyTexture(theme);
+    }
     this.floorMat.map = this.courtTextures[theme]!;
     this.floorMat.needsUpdate = true;
+    this.skyMat.map = this.skyTextures[theme]!;
+    this.skyMat.needsUpdate = true;
+
+    this.themePropGroups.neon.visible = theme === 'neon';
+    this.themePropGroups.ice.visible = theme === 'ice';
+    this.themePropGroups.volcano.visible = theme === 'volcano';
 
     const cfg =
       theme === 'ice'
         ? {
-            bg: 0x0a1e33,
-            outer: 0x081a2c,
-            wall: 0x163858,
-            hemiSky: 0xe0f2fe,
+            bg: 0x061526,
+            outer: 0x071728,
+            wall: 0x15324e,
+            hemiSky: 0xd9f0ff,
             hemiGnd: 0x0c4a6e,
-            key: 0xf0f9ff,
+            key: 0xeaf6ff,
             rimL: 0x67e8f9,
             rimR: 0x38bdf8,
             neon: [0x67e8f9, 0x38bdf8] as [number, number],
             sticks: [0x7dd3fc, 0xe0f2fe] as [number, number],
+            mote: 0xe0f2fe,
           }
         : theme === 'volcano'
           ? {
-              bg: 0x1f0d10,
-              outer: 0x180a0c,
-              wall: 0x3f1d1d,
-              hemiSky: 0xffedd5,
+              bg: 0x16090b,
+              outer: 0x14080a,
+              wall: 0x381918,
+              hemiSky: 0xffe4cc,
               hemiGnd: 0x450a0a,
-              key: 0xfff1dc,
+              key: 0xffeedc,
               rimL: 0xf97316,
               rimR: 0xef4444,
-              neon: [0xf97316, 0xfacc15] as [number, number],
+              neon: [0xf97316, 0xfbbf24] as [number, number],
               sticks: [0xfb923c, 0xfde047] as [number, number],
+              mote: 0xfb923c,
             }
           : {
-              bg: 0x132238,
-              outer: 0x0f1f33,
-              wall: 0x1e334f,
-              hemiSky: 0xdbeafe,
-              hemiGnd: 0x0f172a,
-              key: 0xfff7ed,
+              bg: 0x0b1526,
+              outer: 0x0b1526,
+              wall: 0x16263d,
+              hemiSky: 0xcbe0fa,
+              hemiGnd: 0x0b1220,
+              key: 0xfff5eb,
               rimL: 0x38bdf8,
               rimR: 0xfb923c,
-              neon: [0x00d4ff, 0xf55b00] as [number, number],
-              sticks: [0x00d4ff, 0xf55b00] as [number, number],
+              neon: [0x0ea5e9, 0xf55b00] as [number, number],
+              sticks: [0x38bdf8, 0xf97316] as [number, number],
+              mote: 0x93c5fd,
             };
 
     this.scene.background = new THREE.Color(cfg.bg);
-    this.scene.fog = new THREE.FogExp2(cfg.bg, 0.011);
+    this.scene.fog = new THREE.FogExp2(cfg.bg, 0.0072);
     this.outerFloorMat.color.setHex(cfg.outer);
     this.wallMat.color.setHex(cfg.wall);
     this.hemiLight.color.setHex(cfg.hemiSky);
@@ -1451,11 +2206,15 @@ export class SceneManager {
     this.rimLightL.color.setHex(cfg.rimL);
     this.rimLightR.color.setHex(cfg.rimR);
     this.neonBaseColors = cfg.neon;
+    (this.ambientMotes.material as THREE.MeshBasicMaterial).color.setHex(cfg.mote);
+    for (let i = 0; i < this.coneMats.length; i++) {
+      this.coneMats[i].color.setHex(i < 2 ? cfg.neon[0] : cfg.neon[1]);
+    }
 
     const col = new THREE.Color();
     for (let i = 0; i < this.crowdCount; i++) {
       const bp = this.crowdBasePos[i];
-      col.setHex(cfg.sticks[bp.x < 0 ? 1 : 0]);
+      col.setHex(cfg.sticks[bp.x < 0 ? 0 : 1]);
       this.crowdStickMesh.setColorAt(i, col);
     }
     if (this.crowdStickMesh.instanceColor) {
@@ -2068,6 +2827,32 @@ export class SceneManager {
     }
 
     this.updateCrowdPose(dt);
+
+    // 驱动轻量主题环境微粒（雪落 / 火山余烬上浮 / 霓虹浮尘）
+    if (this.ambientMotes) {
+      const dirY = this.courtTheme === 'ice' ? -1.0 : this.courtTheme === 'volcano' ? 1.0 : 0.25;
+      for (let i = 0; i < this.ambientMoteCount; i++) {
+        const mp = this.ambientMotePos[i];
+        const mv = this.ambientMoteVel[i];
+        mp.x += mv.x * dt;
+        mp.y += mv.y * dirY * dt;
+        mp.z += mv.z * dt;
+        if (mp.y < 0.2) mp.y = 11.5;
+        if (mp.y > 12.2) mp.y = 0.4;
+        if (mp.x < -17) mp.x = 17;
+        if (mp.x > 17) mp.x = -17;
+        if (mp.z < -17) mp.z = 17;
+        if (mp.z > 17) mp.z = -17;
+        this._cPos.copy(mp);
+        this._cEuler.set(this.elapsed + i, this.elapsed * 0.7, 0);
+        this._cQuat.setFromEuler(this._cEuler);
+        const ms = 0.7 + ((i * 13) % 8) * 0.08;
+        this._cScale.set(ms, ms, ms);
+        this._cFinalMat.compose(this._cPos, this._cQuat, this._cScale);
+        this.ambientMotes.setMatrixAt(i, this._cFinalMat);
+      }
+      this.ambientMotes.instanceMatrix.needsUpdate = true;
+    }
 
     for (const p of this.particlePool) {
       if (!p.active) continue;

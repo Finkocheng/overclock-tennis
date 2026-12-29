@@ -117,8 +117,13 @@ export class TennisBall {
   public frogUlt = false;
   public frogAccelDone = false;
   public whaleUlt = false;
+  public whaleHoverActive = false;
   public whaleHoverDone = false;
   public whaleHoverTimer = 0;
+  public whaleDiveActive = false;
+  public whaleDiveStartPos = new THREE.Vector3();
+  public whaleDiveTime = 0;
+  public whaleDiveDuration = 0.48;
 
   public bounceCount = 0;
   public crossedNet = false;
@@ -491,8 +496,12 @@ export class TennisBall {
     this.frogUlt = !!params.frogUlt || params.special === 'frog_ult';
     this.frogAccelDone = false;
     this.whaleUlt = !!params.whaleUlt || params.special === 'whale_ult';
+    this.whaleHoverActive = false;
     this.whaleHoverDone = false;
     this.whaleHoverTimer = 0;
+    this.whaleDiveActive = false;
+    this.whaleDiveTime = 0;
+    this.whaleDiveDuration = 0.48;
     this.frostBig = false;
 
     this.mesh.position.copy(this.position);
@@ -675,6 +684,8 @@ export class TennisBall {
     bombExploded: boolean;
     frogAccelCrossed: boolean;
     whaleLockTrigger: boolean;
+    whaleHoverStart: boolean;
+    whaleDiveLaunch: boolean;
   } {
     const events = {
       bounced: false,
@@ -687,6 +698,8 @@ export class TennisBall {
       bombExploded: false,
       frogAccelCrossed: false,
       whaleLockTrigger: false,
+      whaleHoverStart: false,
+      whaleDiveLaunch: false,
     };
 
     if (!this.active) {
@@ -727,6 +740,7 @@ export class TennisBall {
       }
     } else if (!this.postBounce) {
       let stepDt = dt;
+      let handledWhalePhase = false;
       if (this.frogUlt) {
         const preT = this.flightTime / this.duration;
         if (preT < 0.48) {
@@ -736,85 +750,127 @@ export class TennisBall {
             this.frogAccelDone = true;
             events.frogAccelCrossed = true;
           }
-          stepDt = dt * 2.35;
+          // 保留明显变速反差，同时确保人类玩家可反应弹反
+          stepDt = dt * 1.52;
         }
       } else if (this.whaleUlt) {
         const preT = this.flightTime / this.duration;
-        if (preT >= 0.5 && !this.whaleHoverDone) {
-          this.whaleHoverTimer += dt;
-          stepDt = 0;
-          if (this.whaleHoverTimer >= 0.35) {
-            this.whaleHoverDone = true;
+        if (this.whaleDiveActive) {
+          handledWhalePhase = true;
+          this.whaleDiveTime += dt;
+          const u = Math.min(1, this.whaleDiveTime / this.whaleDiveDuration);
+          const ease = u * (0.72 + 0.28 * u);
+          const wx = THREE.MathUtils.lerp(this.whaleDiveStartPos.x, this.targetPos.x, ease);
+          const wz = THREE.MathUtils.lerp(this.whaleDiveStartPos.z, this.targetPos.z, ease);
+          const wy =
+            THREE.MathUtils.lerp(this.whaleDiveStartPos.y, 0.24, ease) + Math.sin(u * Math.PI) * 0.32;
+          this.position.set(wx, Math.max(0.24, wy), wz);
+          this.flightTime = this.duration * (0.5 + u * 0.5);
+          if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
+            this.crossedNet = true;
+            events.crossedNet = true;
+          }
+          if (u >= 1) {
+            this.whaleDiveActive = false;
+            this.postBounce = true;
+            this.bounceCount = 1;
+            this.hasLandedFirst = true;
+            events.bounced = true;
+            const dirZ = Math.sign(this.targetPos.z - this.whaleDiveStartPos.z) || 1;
+            const dx = (this.targetPos.x - this.whaleDiveStartPos.x) / this.whaleDiveDuration;
+            this.vel.set(dx * 0.45, 3.8, dirZ * 6.2);
+          }
+        } else if (preT >= 0.5 && !this.whaleHoverDone) {
+          handledWhalePhase = true;
+          if (!this.whaleHoverActive) {
+            this.whaleHoverActive = true;
+            this.whaleHoverTimer = 0;
+            this.whaleDiveStartPos.copy(this.position);
+            events.whaleHoverStart = true;
             events.whaleLockTrigger = true;
-          }
-        } else if (this.whaleHoverDone) {
-          stepDt = dt * 2.4;
-        }
-      }
-      this.flightTime += stepDt;
-      const t = Math.min(1, this.flightTime / this.duration);
-      const x = THREE.MathUtils.lerp(this.startPos.x, this.targetPos.x, t) + Math.sin(t * Math.PI) * this.curveX;
-      const z = THREE.MathUtils.lerp(this.startPos.z, this.targetPos.z, t);
-      const baseH = THREE.MathUtils.lerp(this.startPos.y, this.targetPos.y, t);
-      let y = baseH + 4 * this.arcHeight * t * (1 - t);
-      if (this.gravityDrop && t > 0.48) {
-        const u = (t - 0.48) / 0.52;
-        const dropH = Math.max(0, 1 - u * u * 1.55);
-        y = baseH + this.arcHeight * dropH;
-      }
-      this.position.set(x, Math.max(0.24, y), z);
-
-      // 普通球碰墙反弹海克斯：飞到左右边墙时镜面折返回场内
-      if (this.ricochetWall && !this.ricochetDone && Math.abs(x) >= HALF_W - 0.14) {
-        this.ricochetDone = true;
-        const wallSign = Math.sign(x);
-        events.wallRicochet = this.position.clone();
-        this.startPos.copy(this.position);
-        const inwardOffset = Math.min(4.2, Math.max(1.8, Math.abs(this.targetPos.x - x) * 1.1));
-        this.targetPos.x = wallSign * (HALF_W - 0.55 - inwardOffset);
-        this.duration = Math.max(0.24, this.duration - this.flightTime);
-        this.flightTime = 0;
-        this.arcHeight = Math.max(0.35, this.arcHeight * 0.48);
-        this.curveX = 0;
-      } else {
-        // 检测是否过网
-        if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
-          this.crossedNet = true;
-          events.crossedNet = true;
-          if (this.position.y < NET_H + 0.14) {
-            this.position.y = NET_H + 0.2;
-            this.duration *= 1.14; // 擦网减速过网，不判死球
-            events.hitNetTop = true;
+          } else {
+            this.whaleHoverTimer += dt;
+            // 悬停期间保持原位轻微脉冲上下浮，绝不瞬移改坐标
+            this.position.x = this.whaleDiveStartPos.x;
+            this.position.z = this.whaleDiveStartPos.z;
+            this.position.y = this.whaleDiveStartPos.y + Math.sin(this.whaleHoverTimer * 18) * 0.08;
+            if (this.whaleHoverTimer >= 0.52) {
+              this.whaleHoverActive = false;
+              this.whaleHoverDone = true;
+              this.whaleDiveActive = true;
+              this.whaleDiveTime = 0;
+              this.whaleDiveStartPos.copy(this.position);
+              events.whaleDiveLaunch = true;
+            }
           }
         }
+      }
+      if (!handledWhalePhase) {
+        this.flightTime += stepDt;
+        const t = Math.min(1, this.flightTime / this.duration);
+        const x = THREE.MathUtils.lerp(this.startPos.x, this.targetPos.x, t) + Math.sin(t * Math.PI) * this.curveX;
+        const z = THREE.MathUtils.lerp(this.startPos.z, this.targetPos.z, t);
+        const baseH = THREE.MathUtils.lerp(this.startPos.y, this.targetPos.y, t);
+        let y = baseH + 4 * this.arcHeight * t * (1 - t);
+        if (this.gravityDrop && t > 0.48) {
+          const u = (t - 0.48) / 0.52;
+          const dropH = Math.max(0, 1 - u * u * 1.55);
+          y = baseH + this.arcHeight * dropH;
+        }
+        this.position.set(x, Math.max(0.24, y), z);
 
-        if (t >= 1) {
-          this.postBounce = true;
-          this.bounceCount = 1;
-          this.hasLandedFirst = true;
-          events.bounced = true;
+        // 普通球碰墙反弹海克斯：飞到左右边墙时镜面折返回场内
+        if (this.ricochetWall && !this.ricochetDone && Math.abs(x) >= HALF_W - 0.14) {
+          this.ricochetDone = true;
+          const wallSign = Math.sign(x);
+          events.wallRicochet = this.position.clone();
+          this.startPos.copy(this.position);
+          const inwardOffset = Math.min(4.2, Math.max(1.8, Math.abs(this.targetPos.x - x) * 1.1));
+          this.targetPos.x = wallSign * (HALF_W - 0.55 - inwardOffset);
+          this.duration = Math.max(0.24, this.duration - this.flightTime);
+          this.flightTime = 0;
+          this.arcHeight = Math.max(0.35, this.arcHeight * 0.48);
+          this.curveX = 0;
+        } else {
+          // 检测是否过网
+          if (!this.crossedNet && Math.sign(this.prevPos.z) !== Math.sign(this.position.z) && this.prevPos.z !== 0) {
+            this.crossedNet = true;
+            events.crossedNet = true;
+            if (this.position.y < NET_H + 0.14) {
+              this.position.y = NET_H + 0.2;
+              this.duration *= 1.14; // 擦网减速过网，不判死球
+              events.hitNetTop = true;
+            }
+          }
 
-          const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
-          const dx = (this.targetPos.x - this.startPos.x) / this.duration;
-          const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
-          const bounceVy =
-            this.gravityDrop
-              ? 2.05
-              : this.special === 'frog_bounce'
-                ? 6.45
-                : this.lowGravity
-                  ? 6.2
-                  : this.special === 'meteor_ult'
-                    ? 4.4
-                    : this.fromBlock
-                      ? 4.8
-                      : 4.2;
-          const forwardScale = this.gravityDrop ? 0.65 : this.lowGravity ? 0.86 : 1.0;
-          this.vel.set(
-            dx * 0.65,
-            bounceVy,
-            dirZ * Math.max(this.gravityDrop ? 4.0 : 6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul * forwardScale),
-          );
+          if (t >= 1) {
+            this.postBounce = true;
+            this.bounceCount = 1;
+            this.hasLandedFirst = true;
+            events.bounced = true;
+
+            const dirZ = Math.sign(this.targetPos.z - this.startPos.z) || 1;
+            const dx = (this.targetPos.x - this.startPos.x) / this.duration;
+            const speedMul = this.special === 'meteor_ult' ? 1.35 : this.special === 'ice_ult' ? 1.25 : 0.72;
+            const bounceVy =
+              this.gravityDrop
+                ? 2.05
+                : this.special === 'frog_bounce'
+                  ? 6.45
+                  : this.lowGravity
+                    ? 6.2
+                    : this.special === 'meteor_ult'
+                      ? 4.4
+                      : this.fromBlock
+                        ? 4.8
+                        : 4.2;
+            const forwardScale = this.gravityDrop ? 0.65 : this.lowGravity ? 0.86 : 1.0;
+            this.vel.set(
+              dx * 0.65,
+              bounceVy,
+              dirZ * Math.max(this.gravityDrop ? 4.0 : 6.2, Math.abs((this.targetPos.z - this.startPos.z) / this.duration) * speedMul * forwardScale),
+            );
+          }
         }
       }
     } else {

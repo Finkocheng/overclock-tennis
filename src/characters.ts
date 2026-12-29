@@ -43,7 +43,7 @@ const GLB_SOCKET_RACKET_TUNE: Record<
   lion: { scale: 0.68, offset: [-0.10, 0.02, 0.02], rot: [0.42, -0.22, 0.56] },
   penguin: { scale: 0.72, offset: [0.03, 0.025, 0.02], rot: [0.34, 0.08, -0.22] },
   frog: { scale: 0.72, offset: [-0.03, 0.02, 0.04], rot: [0.22, -0.18, 0.56] },
-  whale: { scale: 0.74, offset: [-0.06, 0.03, 0.06], rot: [0.20, -0.22, 0.58] },
+  whale: { scale: 0.64, offset: [-0.055, 0.025, 0.055], rot: [0.20, -0.20, 0.56] },
 };
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -71,39 +71,48 @@ interface FlashMatEntry {
 function createRacketMesh(accentHex: number): THREE.Group {
   const g = new THREE.Group();
   const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.044, 0.42, 12),
-    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.25 }),
+    new THREE.CylinderGeometry(0.032, 0.038, 0.42, 12),
+    new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.62, metalness: 0.18 }),
   );
   handle.position.y = 0.21;
   g.add(handle);
 
   const gripCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.046, 0.06, 12),
-    new THREE.MeshStandardMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.45, roughness: 0.3 }),
+    new THREE.CylinderGeometry(0.044, 0.040, 0.055, 12),
+    new THREE.MeshStandardMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.22, roughness: 0.35 }),
   );
   gripCap.position.y = 0.02;
   g.add(gripCap);
 
   const throat = new THREE.Mesh(
-    new THREE.ConeGeometry(0.11, 0.24, 10),
-    new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.24, metalness: 0.45 }),
+    new THREE.ConeGeometry(0.10, 0.22, 10),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.34, metalness: 0.58 }),
   );
   throat.rotation.x = Math.PI;
-  throat.scale.set(1, 1, 0.35);
+  throat.scale.set(1, 1, 0.32);
   throat.position.y = 0.5;
   g.add(throat);
 
-  const frame = new THREE.Mesh(
-    new THREE.TorusGeometry(0.28, 0.032, 12, 28),
-    new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.2, metalness: 0.55 }),
+  // 深碳灰金属拍框底 + 亮色外涂装圈
+  const frameBase = new THREE.Mesh(
+    new THREE.TorusGeometry(0.275, 0.024, 12, 32),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.32, metalness: 0.68 }),
   );
-  frame.scale.set(0.86, 1.15, 1.0);
-  frame.position.y = 0.85;
-  frame.castShadow = true;
-  g.add(frame);
+  frameBase.scale.set(0.86, 1.15, 1.0);
+  frameBase.position.y = 0.85;
+  frameBase.castShadow = true;
+  g.add(frameBase);
+
+  const frameAccent = new THREE.Mesh(
+    new THREE.TorusGeometry(0.285, 0.011, 10, 32),
+    new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.28, metalness: 0.45 }),
+  );
+  frameAccent.scale.set(0.86, 1.15, 1.0);
+  frameAccent.position.y = 0.85;
+  g.add(frameAccent);
 
   // 拍面网格弦
-  const stringMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.65 });
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.58 });
   for (let i = -2; i <= 2; i++) {
     const v = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.58, 0.008), stringMat);
     v.position.set(i * 0.08, 0.85, 0);
@@ -619,6 +628,7 @@ export class CharacterRig {
   private magnetHaloMesh: THREE.Mesh;
   private frogDiveHaloMesh: THREE.Mesh;
   private diveLeanTimer = 0;
+  private diveLeanDur = 0.46;
   private diveLeanDirX = 0;
   private diveLeanDirZ = 0;
   private aimArrowGroup: THREE.Group;
@@ -907,7 +917,19 @@ export class CharacterRig {
         for (const m of mats) {
           if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const sm = m as THREE.MeshStandardMaterial;
-            sm.envMapIntensity = 0.55;
+            if (charId === 'whale') {
+              // 鲸鱼姬原贴图白裙/皮肤接近纯白，压低高光溢白并拉高粗糙度，恢复腮红与蕾丝褶皱锐度
+              sm.color.setHex(0xd4dde8);
+              sm.roughness = 0.90;
+              sm.metalness = 0.0;
+              sm.envMapIntensity = 0.18;
+            } else if (charId === 'frog') {
+              sm.color.setHex(0xe8eef4);
+              sm.roughness = 0.82;
+              sm.envMapIntensity = 0.28;
+            } else {
+              sm.envMapIntensity = 0.34;
+            }
             sm.side = THREE.DoubleSide;
           }
         }
@@ -1027,7 +1049,8 @@ export class CharacterRig {
     const len = Math.max(0.01, Math.hypot(dx, dz));
     this.diveLeanDirX = dx / len;
     this.diveLeanDirZ = dz / len;
-    this.diveLeanTimer = 0.28;
+    this.diveLeanDur = 0.46;
+    this.diveLeanTimer = 0.46;
   }
 
   public updateVisuals(
@@ -1155,16 +1178,25 @@ export class CharacterRig {
       this.modelContainer.position.y = 0;
     } else if (this.diveLeanTimer > 0) {
       this.diveLeanTimer = Math.max(0, this.diveLeanTimer - dt);
-      const t = Math.sin((this.diveLeanTimer / 0.28) * Math.PI);
+      const prog = 1 - this.diveLeanTimer / Math.max(0.01, this.diveLeanDur);
+      const arc = Math.sin(prog * Math.PI);
+      // 将世界扑救方向变换到角色本地坐标系，做出大幅腾空鱼跃横扑超人姿态
+      const yaw = this.root.rotation.y;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const localX = this.diveLeanDirX * cosY - this.diveLeanDirZ * sinY;
+      const localZ = this.diveLeanDirX * sinY + this.diveLeanDirZ * cosY;
       this.modelContainer.position.x = 0;
-      this.modelContainer.position.y = t * 0.42;
-      this.modelContainer.rotation.z = -this.diveLeanDirX * t * 0.42;
-      this.modelContainer.rotation.x = this.diveLeanDirZ * t * 0.34;
+      this.modelContainer.position.y = arc * 1.12;
+      this.modelContainer.rotation.z = -localX * arc * 1.15;
+      this.modelContainer.rotation.x = localZ * arc * 1.05;
+      this.modelContainer.scale.set(1 - arc * 0.08, 1 + arc * 0.14, 1 + arc * 0.08);
     } else {
       this.modelContainer.position.x = 0;
       this.modelContainer.position.y = 0;
       this.modelContainer.rotation.x = 0;
       this.modelContainer.rotation.z = 0;
+      this.modelContainer.scale.set(1, 1, 1);
     }
 
     // 驱动 GLB 骨骼或程序化潮玩骨骼姿态
