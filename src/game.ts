@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AudioEngine } from './audio';
+import { renderMatchPosterDataUrl } from './poster';
 import { AiController } from './ai';
 import { BallSpecialType, TennisBall } from './ball';
 import { CharacterRig, ModelRepository } from './characters';
@@ -271,6 +272,17 @@ export class GameController {
   private matchPointEventDone = false;
   private feverLevel: 0 | 1 | 2 = 0;
   private feverBeatAccum = 0;
+  private scoreSlowmoTimer = 0;
+  private homeShowcaseTimer = 0;
+  private homeShowcaseIdx = 0;
+  private lastHomeShowcasePairs: Array<[CharacterId, CharacterId]> = [
+    ['frog', 'whale'],
+    ['penguin', 'lion'],
+    ['mecha', 'whale'],
+    ['frog', 'mecha'],
+    ['lion', 'penguin'],
+  ];
+  private cachedRecords: LocalRecords = { bestMaxRally: 0, bestMaxSpeedKmh: 0, bestEndlessScore: 0 };
   private lastSpeedKmh = 0;
   private lastSpeedHot = false;
   private lastSpeedSeq = 0;
@@ -521,8 +533,10 @@ export class GameController {
     this.clearUltCinematic();
     this.exitTutorialState();
     this.clearBalls();
+    this.sceneMgr.clearConfetti();
     this.sceneMgr.clearRoundDecals();
     this.resetFighterVisuals(false);
+    this.cachedRecords = this.loadRecords();
     this.applyHomeShowcasePose();
     this.emitHud();
   }
@@ -574,6 +588,7 @@ export class GameController {
     this.rallyCount = 0;
 
     this.clearBalls();
+    this.sceneMgr.clearConfetti();
     this.sceneMgr.clearRoundDecals();
 
     this.players[0].charId = 'penguin';
@@ -832,7 +847,12 @@ export class GameController {
     this.inputMgr.resetMotionCalibration(0);
     this.inputMgr.resetMotionCalibration(1);
     this.clearBalls();
+    this.sceneMgr.clearConfetti();
     this.sceneMgr.clearRoundDecals();
+    for (const p of this.players) {
+      p.rig.setCharacter(p.charId);
+      this.modelRepo.applyIfLoaded(p.rig);
+    }
     this.resetFighterVisuals(true);
     this.emitHud();
   }
@@ -1113,6 +1133,8 @@ export class GameController {
     this.matchPointEventDone = false;
     this.feverLevel = 0;
     this.feverBeatAccum = 0;
+    this.scoreSlowmoTimer = 0;
+    this.sceneMgr.clearConfetti();
     this.lastSpeedKmh = 0;
     this.lastSpeedHot = false;
     this.matchMaxRally = 0;
@@ -1308,6 +1330,10 @@ export class GameController {
     }
 
     const ball = this.spawnBall();
+    if (this.isMatchPointNow() && !this.tutorialActive) {
+      this.audio.playMatchPoint();
+      this.showBanner('决胜赛点', '#eab308', 1.6);
+    }
     const server = this.players[this.serverIndex];
     ball.setIdlePosition(
       server.x + (server.idx === 0 ? 0.78 : -0.78),
@@ -1580,11 +1606,14 @@ export class GameController {
       }
     }
 
-    // 顿帧冻结 / 教学蒙版定格 / 第一视角必杀演出 / 子弹时间救命缩放
+    // 顿帧冻结 / 教学蒙版定格 / 第一视角必杀演出 / 得分微慢镜 / 子弹时间救命缩放
     let simDt = this.paused || this.tutorialMaskOpen ? 0 : rawDt;
     if (!this.paused && !this.tutorialMaskOpen) {
       this.players[0].chronoTimer = Math.max(0, this.players[0].chronoTimer - rawDt);
       this.players[1].chronoTimer = Math.max(0, this.players[1].chronoTimer - rawDt);
+      if (this.scoreSlowmoTimer > 0) {
+        this.scoreSlowmoTimer = Math.max(0, this.scoreSlowmoTimer - rawDt);
+      }
       if (this.ultCinematic?.active) {
         this.updateUltCinematic(rawDt);
       }
@@ -1599,10 +1628,15 @@ export class GameController {
         } else {
           simDt = rawDt;
         }
+      } else if (this.scoreSlowmoTimer > 0) {
+        simDt = rawDt * 0.34;
       } else if (this.players[0].chronoTimer > 0 || this.players[1].chronoTimer > 0) {
         simDt = rawDt * 0.28;
       }
     }
+    const bgmMode: 'lobby' | 'match' | 'paused' =
+      this.paused ? 'paused' : this.screen === 'playing' ? 'match' : 'lobby';
+    this.audio.updateBgm(rawDt, bgmMode, this.courtTheme, this.feverLevel);
 
     const prevScreen = this.screen;
     const wasPaused = this.paused;
@@ -1630,6 +1664,20 @@ export class GameController {
       this.sceneMgr.setAimMarker(1, false);
       this.sceneMgr.setParryWindowIndicator(false);
     } else {
+      if (this.screen === 'home') {
+        this.homeShowcaseTimer += rawDt;
+        if (this.homeShowcaseTimer >= 6.8) {
+          this.homeShowcaseTimer = 0;
+          this.homeShowcaseIdx = (this.homeShowcaseIdx + 1) % this.lastHomeShowcasePairs.length;
+          const [c0, c1] = this.lastHomeShowcasePairs[this.homeShowcaseIdx];
+          this.players[0].rig.setCharacter(c0);
+          this.modelRepo.applyIfLoaded(this.players[0].rig);
+          this.players[1].rig.setCharacter(c1);
+          this.modelRepo.applyIfLoaded(this.players[1].rig);
+          this.players[0].rig.playAnim('Win', 0.9);
+          this.applyHomeShowcasePose();
+        }
+      }
       for (const p of this.players) {
         if (this.screen === 'ready') {
           p.rig.root.rotation.y += rawDt * 0.55;
@@ -2193,6 +2241,7 @@ export class GameController {
     this.hitstopTimer = 0.14;
     this.shakeAmp = 0.46;
     this.audio.playParrySuccess();
+    this.audio.playCrowdCheer(false);
     this.rumble.trigger(defender.lastInput.gamepadIndex, 'parryResonance', 1.0);
     this.rumble.trigger(attacker.lastInput.gamepadIndex, 'heavySmash', 0.85);
     this.sceneMgr.spawnParryFlash(impactPos, accentHex);
@@ -4543,8 +4592,7 @@ export class GameController {
         this.endlessLives = Math.max(0, this.endlessLives - 1);
         this.serverIndex = 1;
         this.audio.playParryFail();
-        const hearts = this.endlessLives > 0 ? '❤️'.repeat(this.endlessLives) : '0';
-        this.showBanner(`失误！剩余生命 ${hearts}`, '#ef4444', 1.25);
+        this.showBanner(`失误 · 剩余生命 ${this.endlessLives}`, '#ef4444', 1.25);
       }
       this.roundEndTimer = this.endlessLives <= 0 ? 0.95 : 1.0;
       this.emitHud();
@@ -4558,6 +4606,8 @@ export class GameController {
     this.players[winnerIdx].rig.playAnim('Win', 1.1);
     this.sceneMgr.triggerCrowdCheer(1.5);
     this.audio.playScore(winnerIdx === 0);
+    this.audio.playCrowdCheer(false);
+    this.scoreSlowmoTimer = 0.18;
     this.goldenZone = null;
     this.clearUltCinematic();
     this.sceneMgr.setMeteorWarning(false);
@@ -4645,6 +4695,7 @@ export class GameController {
       isNewRecord = true;
     }
     this.saveRecords(nextRec);
+    this.cachedRecords = nextRec;
 
     let gradeScore = 0;
     if (isEndless) {
@@ -4689,7 +4740,10 @@ export class GameController {
 
     this.players[winner].rig.playAnim('Win', 4.0);
     this.audio.playMatchWin();
-    this.sceneMgr.triggerCrowdCheer(3.0);
+    this.audio.playCrowdCheer(true);
+    this.sceneMgr.triggerCrowdCheer(3.2);
+    const champ = this.players[winner];
+    this.sceneMgr.triggerConfetti(8.0, champ.x, champ.z);
     this.emitHud();
   }
 
@@ -4839,6 +4893,21 @@ export class GameController {
       return;
     }
 
+    if (this.screen === 'match_over' && this.winnerIndex !== null) {
+      const w = this.players[this.winnerIndex];
+      const a = performance.now() * 0.00045;
+      const dist = 4.6;
+      const dir = this.winnerIndex === 0 ? 1 : -1;
+      // 冠军位于画面左侧黄金展示位，右侧留给战报卡片，彩带清晰环绕
+      this.cam1.position.set(w.x + Math.sin(a) * 1.45, 1.85, w.z + dir * dist);
+      this.cam1.lookAt(w.x + 1.55, 0.92, w.z);
+      this.cam1.fov = 42;
+      this.cam2.position.copy(this.cam1.position);
+      this.cam2.lookAt(w.x + 1.55, 0.92, w.z);
+      this.cam2.fov = 42;
+      return;
+    }
+
     if (this.screen === 'ready') {
       const is2p = this.playMode === '2p';
       const dist = is2p ? 5.9 : 5.7;
@@ -4918,6 +4987,11 @@ export class GameController {
 
     updateSingleCam(0, this.cam1);
     updateSingleCam(1, this.cam2);
+  }
+
+  private isMatchPointNow(): boolean {
+    if (this.tutorialActive || this.ruleset === 'endless' || this.targetScore <= 1) return false;
+    return this.players[0].score === this.targetScore - 1 || this.players[1].score === this.targetScore - 1;
   }
 
   private getUltCinematicHud(): UltCinematicHUD | null {
@@ -5034,6 +5108,8 @@ export class GameController {
       matchStats: this.matchStats,
       readyFocusRow: [this.readyFocusRow[0], this.readyFocusRow[1]],
       matchOverCursor: this.matchOverCursor,
+      isMatchPoint: this.isMatchPointNow(),
+      localRecords: { ...this.cachedRecords },
       players: [makePlayerHud(0), makePlayerHud(1)],
       connectedGamepads: this.inputMgr.getConnectedGamepadCount(),
       modelsLoaded: { ...this.modelRepo.loadedMap },
@@ -5098,6 +5174,12 @@ export class GameController {
         this.players[0].score = Math.max(0, Math.floor(s0));
         this.players[1].score = Math.max(0, Math.floor(s1));
         this.totalPointsScored = this.players[0].score + this.players[1].score;
+        this.sceneMgr.updateScoreboard(
+          this.players[0].score,
+          this.players[1].score,
+          this.rallyCount,
+          this.isMatchPointNow() ? '决胜赛点' : '超频网球',
+        );
         this.emitHud();
       },
       openChipSelect: () => {
@@ -5305,6 +5387,95 @@ export class GameController {
         return { special: b.special, frogUlt: b.frogUlt, whaleUlt: b.whaleUlt };
       },
       chipMeta: CHIPS,
+      refreshRecords: () => {
+        this.cachedRecords = this.loadRecords();
+        this.emitHud();
+      },
+      renderPosterDataUrl: () => renderMatchPosterDataUrl(this.buildLastHudStateForPoster()),
+    };
+  }
+
+  private buildLastHudStateForPoster(): GameHUDState {
+    return {
+      screen: this.screen,
+      onboardingCursor: this.onboardingCursor,
+      homeCursor: this.homeCursor,
+      playMode: this.playMode,
+      ruleset: this.ruleset,
+      targetScore: this.targetScore,
+      aiDifficulty: this.aiDifficulty,
+      rallyCount: this.rallyCount,
+      ballTier: this.getRallyTier(),
+      serverIndex: this.serverIndex,
+      winnerIndex: this.winnerIndex,
+      paused: this.paused,
+      pauseCursor: this.pauseCursor,
+      muted: this.audio.isMuted(),
+      fps: this.fpsValue,
+      bannerText: this.bannerText,
+      bannerColor: this.bannerColor,
+      callout: this.callout ? { ...this.callout } : null,
+      showFirstMatchTip: this.firstMatchTipActive,
+      firstMatchTipOpacity: this.firstMatchTipOpacity,
+      tutorial: this.getTutorialHudState(),
+      energyPops: [],
+      alertDefenderIndex: this.alertDefenderIndex,
+      parryAlertProgress: this.parryAlertProgress,
+      bulletTimeActive: false,
+      ultCinematic: null,
+      bombCountdown: null,
+      chipSelectTimer: 0,
+      chipChoices: [[], []],
+      chipCursor: [0, 0],
+      chipPicked: [null, null],
+      courtTheme: this.courtTheme,
+      matchStats: this.matchStats,
+      players: [
+        {
+          charId: this.players[0].charId,
+          score: this.players[0].score,
+          energy: this.players[0].energy,
+          heat: 0,
+          overheated: false,
+          overheatTimer: 0,
+          debuffType: 'none',
+          debuffTimer: 0,
+          parryWindowActive: false,
+          parryProgress: 0,
+          chips: this.players[0].chips.slice(),
+          synergies: getActiveSynergies(this.players[0].chips),
+          controlMode: this.players[0].controlMode,
+          motionSensitivity: this.players[0].motionSensitivity,
+          ready: true,
+          input: this.players[0].lastInput,
+          ultReady: false,
+          statusTag: '',
+          isAi: false,
+        },
+        {
+          charId: this.players[1].charId,
+          score: this.players[1].score,
+          energy: this.players[1].energy,
+          heat: 0,
+          overheated: false,
+          overheatTimer: 0,
+          debuffType: 'none',
+          debuffTimer: 0,
+          parryWindowActive: false,
+          parryProgress: 0,
+          chips: this.players[1].chips.slice(),
+          synergies: getActiveSynergies(this.players[1].chips),
+          controlMode: this.players[1].controlMode,
+          motionSensitivity: this.players[1].motionSensitivity,
+          ready: true,
+          input: this.players[1].lastInput,
+          ultReady: false,
+          statusTag: '',
+          isAi: this.playMode === '1p',
+        },
+      ],
+      connectedGamepads: this.inputMgr.getConnectedGamepadCount(),
+      modelsLoaded: { ...this.modelRepo.loadedMap },
     };
   }
 }

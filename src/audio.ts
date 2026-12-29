@@ -2,6 +2,8 @@
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private bgmAccum = 0;
+  private bgmStep = 0;
 
   public unlock(): void {
     if (!this.ctx) {
@@ -286,5 +288,122 @@ export class AudioEngine {
     this.tone(110, 220, 0.26, 'sine', 0.16, 0);
     this.tone(1046.5, 1046.5, 0.07, 'triangle', 0.12, 0.18);
     this.tone(1396.9, 1396.9, 0.1, 'triangle', 0.13, 0.27);
+  }
+
+  // 双带通滤波噪声模拟大满贯球馆观众欢呼与掌声浪潮
+  public playCrowdCheer(big = false): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const dur = big ? 1.4 : 0.78;
+    const t0 = ctx.currentTime;
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      const p = i / sampleCount;
+      const env = p < 0.14 ? p / 0.14 : Math.pow(Math.max(0, 1 - (p - 0.14) / 0.86), 1.35);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    for (const [freq, q, vol] of [
+      [650, 0.9, big ? 0.11 : 0.075],
+      [1650, 1.35, big ? 0.085 : 0.055],
+    ]) {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(freq, t0);
+      filter.Q.setValueAtTime(q, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(vol, t0);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t0);
+      src.stop(t0 + dur + 0.03);
+    }
+    if (big) {
+      this.tone(523.25, 659.25, 0.24, 'triangle', 0.06, 0.05);
+      this.tone(783.99, 1046.5, 0.34, 'sine', 0.055, 0.14);
+    }
+  }
+
+  public playMatchPoint(): void {
+    this.tone(440, 440, 0.14, 'sawtooth', 0.09, 0);
+    this.tone(659.25, 659.25, 0.24, 'triangle', 0.13, 0.12);
+    this.tone(880, 880, 0.28, 'sine', 0.11, 0.22);
+  }
+
+  // 轻量纯 Web Audio 步进音序器（零外部音频依赖，受静音开关控制）
+  public updateBgm(
+    dt: number,
+    mode: 'lobby' | 'match' | 'paused',
+    theme: 'neon' | 'ice' | 'volcano',
+    feverLevel: 0 | 1 | 2,
+  ): void {
+    if (mode === 'paused' || this.muted || !this.getCtx()) return;
+    const bpm =
+      mode === 'lobby'
+        ? 116
+        : feverLevel >= 2
+          ? 142
+          : feverLevel === 1
+            ? 136
+            : 128;
+    const stepDur = 60 / bpm / 2; // 八分音符步进
+    this.bgmAccum += dt;
+    if (this.bgmAccum < stepDur) return;
+    this.bgmAccum -= Math.min(this.bgmAccum, stepDur * 2);
+
+    const s = this.bgmStep % 16;
+    this.bgmStep = (this.bgmStep + 1) % 64;
+
+    if (mode === 'lobby') {
+      const chords = [
+        [261.63, 329.63, 392.0, 493.88],
+        [220.0, 261.63, 329.63, 392.0],
+        [174.61, 220.0, 261.63, 349.23],
+        [196.0, 246.94, 293.66, 392.0],
+      ];
+      const ch = chords[Math.floor((this.bgmStep - 1 + 64) % 64 / 16) % 4];
+      const note = ch[s % 4];
+      if (s % 2 === 0) {
+        this.tone(note, note, stepDur * 1.65, 'triangle', 0.022);
+      }
+      if (s === 0 || s === 8) {
+        this.tone(ch[0] * 0.5, ch[0] * 0.5, stepDur * 2.8, 'sine', 0.032);
+      }
+      return;
+    }
+
+    // 对局中按主题切换音色与音阶
+    const rootPool =
+      theme === 'ice'
+        ? [523.25, 659.25, 783.99, 987.77, 880.0, 783.99, 659.25, 587.33]
+        : theme === 'volcano'
+          ? [146.83, 146.83, 174.61, 164.81, 130.81, 146.83, 196.0, 174.61]
+          : [261.63, 329.63, 392.0, 523.25, 392.0, 329.63, 293.66, 392.0];
+
+    const lead = rootPool[s % rootPool.length];
+    if (theme === 'ice') {
+      this.tone(lead, lead, stepDur * 0.85, 'sine', feverLevel >= 1 ? 0.026 : 0.019);
+    } else if (theme === 'volcano') {
+      this.tone(lead, lead * 0.98, stepDur * 0.9, 'sawtooth', feverLevel >= 1 ? 0.02 : 0.015);
+    } else {
+      if (s % 2 === 0 || feverLevel >= 1) {
+        this.tone(lead, lead, stepDur * 0.8, 'triangle', feverLevel >= 1 ? 0.024 : 0.018);
+      }
+    }
+
+    // Fever 1/2 叠加轻踩镲与四拍底鼓脉冲
+    if (s % 4 === 0 && feverLevel >= 2) {
+      this.tone(110, 42, 0.11, 'sine', 0.065);
+    }
+    if (s % 2 === 1 && feverLevel >= 1) {
+      this.noiseBurst(0.028, feverLevel >= 2 ? 0.024 : 0.015, 7800, 1.8);
+    }
+    if (s === 0 && feverLevel >= 2) {
+      this.tone(lead * 2, lead * 2, stepDur * 1.4, 'sine', 0.018);
+    }
   }
 }

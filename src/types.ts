@@ -755,6 +755,8 @@ export interface GameHUDState {
   matchStats?: MatchStatsSummary | null;
   readyFocusRow?: [ReadyFocusRow, ReadyFocusRow];
   matchOverCursor?: 0 | 1 | 2;
+  isMatchPoint?: boolean;
+  localRecords?: { bestMaxRally: number; bestMaxSpeedKmh: number; bestEndlessScore: number };
   players: [PlayerRuntimeHUD, PlayerRuntimeHUD];
   connectedGamepads: number;
   modelsLoaded: Record<CharacterId, boolean>;

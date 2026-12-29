@@ -138,6 +138,12 @@ export class SceneManager {
   private ambientMotePos: THREE.Vector3[] = [];
   private ambientMoteVel: THREE.Vector3[] = [];
   private ambientMoteCount = 48;
+  private confettiMesh!: THREE.InstancedMesh;
+  private confettiCount = 96;
+  private confettiPos: THREE.Vector3[] = [];
+  private confettiVel: THREE.Vector3[] = [];
+  private confettiRot: THREE.Vector3[] = [];
+  private confettiTimer = 0;
   private floorMat!: THREE.MeshStandardMaterial;
   private outerFloorMat!: THREE.MeshStandardMaterial;
   private wallMat!: THREE.MeshStandardMaterial;
@@ -254,6 +260,7 @@ export class SceneManager {
     this.buildArena();
     this.buildThemeProps();
     this.buildCrowd();
+    this.buildConfetti();
     this.initParticlePool(240);
 
     this.aimMarkers = [this.createAimMarker(0x00d4ff), this.createAimMarker(0xf55b00)];
@@ -2135,6 +2142,40 @@ export class SceneManager {
     this.ledGroup.visible = visible;
   }
 
+  private buildConfetti(): void {
+    const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    this.confettiMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.28, 0.12), mat, this.confettiCount);
+    const palette = [0xf55b00, 0x0ea5e9, 0xfacc15, 0x22c55e, 0xf8fafc];
+    const col = new THREE.Color();
+    for (let i = 0; i < this.confettiCount; i++) {
+      this.confettiPos.push(new THREE.Vector3((Math.random() - 0.5) * 14, 7 + Math.random() * 6, (Math.random() - 0.5) * 14));
+      this.confettiVel.push(new THREE.Vector3((Math.random() - 0.5) * 1.4, -(1.6 + Math.random() * 1.5), (Math.random() - 0.5) * 1.4));
+      this.confettiRot.push(new THREE.Vector3(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28));
+      col.setHex(palette[i % palette.length]);
+      this.confettiMesh.setColorAt(i, col);
+    }
+    if (this.confettiMesh.instanceColor) this.confettiMesh.instanceColor.needsUpdate = true;
+    this.confettiMesh.visible = false;
+    this.scene.add(this.confettiMesh);
+  }
+
+  public triggerConfetti(duration = 5.5, centerX = 0, centerZ = 0): void {
+    this.confettiTimer = Math.max(this.confettiTimer, duration);
+    for (let i = 0; i < this.confettiCount; i++) {
+      this.confettiPos[i].set(
+        centerX + (Math.random() - 0.5) * 8.5,
+        1.2 + Math.random() * 4.8,
+        centerZ + (Math.random() - 0.5) * 6.5,
+      );
+    }
+    this.confettiMesh.visible = true;
+  }
+
+  public clearConfetti(): void {
+    this.confettiTimer = 0;
+    this.confettiMesh.visible = false;
+  }
+
   public setCourtTheme(theme: CourtThemeId): void {
     if (this.courtTheme === theme && this.courtTextures[theme]) return;
     this.courtTheme = theme;
@@ -2852,6 +2893,36 @@ export class SceneManager {
         this.ambientMotes.setMatrixAt(i, this._cFinalMat);
       }
       this.ambientMotes.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.confettiTimer > 0 && this.confettiMesh.visible) {
+      this.confettiTimer = Math.max(0, this.confettiTimer - dt);
+      for (let i = 0; i < this.confettiCount; i++) {
+        const cp = this.confettiPos[i];
+        const cv = this.confettiVel[i];
+        const cr = this.confettiRot[i];
+        cp.x += (cv.x + Math.sin(this.elapsed * 3.2 + i) * 0.65) * dt;
+        cp.y += cv.y * dt;
+        cp.z += (cv.z + Math.cos(this.elapsed * 2.7 + i) * 0.55) * dt;
+        if (cp.y < 0.08 && this.confettiTimer > 0.6) {
+          cp.y = 7.5 + Math.random() * 4.5;
+          cp.x = (Math.random() - 0.5) * 12;
+          cp.z = (Math.random() - 0.5) * 12;
+        }
+        cr.x += dt * (2.6 + (i % 5) * 0.45);
+        cr.y += dt * (3.1 + (i % 4) * 0.5);
+        cr.z += dt * (1.8 + (i % 3) * 0.6);
+        this._cPos.copy(cp);
+        this._cEuler.set(cr.x, cr.y, cr.z);
+        this._cQuat.setFromEuler(this._cEuler);
+        this._cScale.set(1, 1, 1);
+        this._cFinalMat.compose(this._cPos, this._cQuat, this._cScale);
+        this.confettiMesh.setMatrixAt(i, this._cFinalMat);
+      }
+      this.confettiMesh.instanceMatrix.needsUpdate = true;
+      if (this.confettiTimer <= 0) {
+        this.confettiMesh.visible = false;
+      }
     }
 
     for (const p of this.particlePool) {

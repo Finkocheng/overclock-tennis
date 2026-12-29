@@ -313,6 +313,11 @@ export class UIManager {
               <span class="hm-arrow">${ICONS.chevron}</span>
             </button>
           </div>
+          ${
+            state.localRecords && (state.localRecords.bestMaxRally > 0 || state.localRecords.bestMaxSpeedKmh > 0 || state.localRecords.bestEndlessScore > 0)
+              ? `<div class="home-record-strip">本机最佳 · 连拍 <b>${state.localRecords.bestMaxRally}</b> · 球速 <b>${state.localRecords.bestMaxSpeedKmh}</b> km/h${state.localRecords.bestEndlessScore > 0 ? ` · 无尽 <b>${state.localRecords.bestEndlessScore.toLocaleString()}</b>` : ''}</div>`
+              : ''
+          }
           <div class="key-strip">
             <span>${kbd('LS')}/${kbd('WASD')} 移动</span>
             <span>${kbd('RS')} 落点</span>
@@ -404,7 +409,7 @@ export class UIManager {
                   </div>
                   <div class="calib-rule">自动跑位 · 左右切削 · 上下扣杀 · 按住 RT/ZR 甩放必杀 · A 跳过/归零 · ←→ 调灵敏度(${p.motionSensitivity.toFixed(1)}×)</div>
                   <div class="calib-rule" style="color:#64748b">首次连接 NS 原生陀螺仪需点一次浏览器授权，配对后下次自动重连</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v6.2]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v7.1]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -519,7 +524,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v6.2]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v7.1]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -744,6 +749,7 @@ export class UIManager {
         </div>
         ${tut?.active && !tut.freePractice ? '<button class="btn-tiny tut-skip-btn" data-action="skip-tutorial">跳过教学 (Back)</button>' : ''}
         ${this.renderPracticeBar(state)}
+        <div id="match-point-tag" class="match-point-tag" style="display:none">决胜赛点</div>
         <div id="court-event-pill" class="court-event-pill" style="display:none"></div>
         <div id="speed-meter" class="speed-meter" style="display:none"></div>
         <div id="bomb-timer" class="bomb-timer" style="display:none"></div>
@@ -798,6 +804,10 @@ export class UIManager {
           : state.rallyCount > 0
             ? `${state.rallyCount} 拍 · ${tierNames[state.ballTier]}`
             : '待发球';
+    }
+    const mpEl = document.getElementById('match-point-tag');
+    if (mpEl) {
+      mpEl.style.display = state.isMatchPoint ? 'inline-flex' : 'none';
     }
     const evPill = document.getElementById('court-event-pill');
     if (evPill) {
@@ -1193,7 +1203,7 @@ export class UIManager {
       : state.playMode === '2p'
         ? '双人分屏'
         : `AI ${AI_CONFIGS[state.aiDifficulty].name}`;
-    const ctrlTag = p0.controlMode === 'motion' ? '体感模式' : '摇杆模式';
+    const ctrlTag = p0.controlMode === 'motion' ? 'NS 体感' : '双摇杆';
 
     const buildChipsHtml =
       syns.length > 0 || p0.chips.length > 0
@@ -1250,7 +1260,7 @@ export class UIManager {
               <b>${stats?.parryCount[0] ?? 0}<small> 次</small></b>
             </div>
             <div class="end-stat-box">
-              <em>${isEndless ? '到达波次' : '暴扣 / 大招'}</em>
+              <em>${isEndless ? '到达波次' : '暴扣 / 必杀'}</em>
               <b>${isEndless ? `W${stats?.endlessWave ?? state.endlessWave ?? 1}` : `${stats?.smashCount[0] ?? 0} / ${stats?.ultHits[0] ?? 0}`}</b>
             </div>
           </div>

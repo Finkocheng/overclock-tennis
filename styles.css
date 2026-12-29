@@ -2071,7 +2071,7 @@ input {
   transform: translate(-50%, -50%);
   border-radius: 50%;
   border: 3px solid #00d4ff;
-  box-shadow: 0 0 22px rgba(0, 212, 255, 0.7), inset 0 0 18px rgba(0, 212, 255, 0.25);
+  box-shadow: 0 0 16px rgba(0, 212, 255, 0.55), inset 0 0 6px rgba(0, 212, 255, 0.06);
   pointer-events: none;
   animation: tutRingPulse 1.1s ease-in-out infinite alternate;
 }
@@ -3485,19 +3485,23 @@ body {
   font-weight: 500;
 }
 
-/* 结算页：暗色赛后战报面板（彻底去掉紫橙渐变按钮） */
+/* 结算页：左侧清晰展示冠军环绕视角与 3D 彩带雨，右侧停靠暗色赛后战报面板 */
 .end-overlay {
-  background: rgba(9, 15, 28, 0.82);
-  backdrop-filter: blur(6px);
+  background: linear-gradient(90deg, rgba(9, 15, 28, 0.04) 0%, rgba(9, 15, 28, 0.16) 40%, rgba(9, 15, 28, 0.78) 68%, rgba(9, 15, 28, 0.90) 100%);
+  backdrop-filter: none;
+  justify-content: center;
+  align-items: flex-end;
+  padding-right: 42px;
 }
 .end-card {
-  background: rgba(15, 24, 41, 0.96);
+  background: rgba(15, 24, 41, 0.94);
   color: var(--txt-1);
   border: 1px solid var(--line-med);
   border-top: 2px solid var(--orange);
   border-radius: 14px;
-  padding: 24px 28px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  padding: 22px 26px;
+  width: min(568px, 47vw);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 .end-badge {
   font-weight: 600;
@@ -3654,4 +3658,95 @@ body {
   outline-offset: 2px;
   box-shadow: none;
   border-radius: 9px;
+}
+
+/* v7.1 收口：首页本机最佳纪录微条 + 赛点角标 + 6 步教学卡暗色转播化 */
+.home-record-strip {
+  margin-top: 8px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(15, 24, 41, 0.78);
+  border: 1px solid var(--line-soft);
+  border-left: 2.5px solid #eab308;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--txt-2);
+  font-variant-numeric: tabular-nums;
+}
+.home-record-strip b {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.match-point-tag {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 3px 12px;
+  border-radius: 6px;
+  background: rgba(15, 24, 41, 0.92);
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  color: #fde047;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.tutorial-card {
+  background: rgba(15, 24, 41, 0.95);
+  color: var(--txt-1);
+  border: 1px solid var(--line-med);
+  border-top: 2px solid var(--orange);
+  border-radius: 14px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.6);
+}
+.tut-step-badge {
+  background: rgba(245, 91, 0, 0.18);
+  border: 1px solid rgba(245, 91, 0, 0.45);
+  color: #fdba74;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.tutorial-card h3 {
+  color: #f8fafc;
+  font-weight: 600;
+}
+.tutorial-card p {
+  color: var(--txt-2);
+}
+.tut-key-pill {
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+.tut-key-pill.pad {
+  background: rgba(14, 165, 233, 0.12);
+  border-color: rgba(14, 165, 233, 0.4);
+}
+.tut-key-pill.kb {
+  background: rgba(245, 91, 0, 0.12);
+  border-color: rgba(245, 91, 0, 0.4);
+}
+.tut-key-pill em {
+  color: var(--txt-3);
+  font-weight: 500;
+}
+.tut-key-pill strong {
+  color: #f8fafc;
+  font-weight: 600;
+}
+.tut-depth-box {
+  background: rgba(9, 15, 28, 0.9);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+}
+.tut-skip-btn {
+  background: rgba(15, 24, 41, 0.88);
+  border: 1px solid rgba(245, 91, 0, 0.55);
+  color: #fed7aa;
+  border-radius: 7px;
+  font-weight: 500;
 }
