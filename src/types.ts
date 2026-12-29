@@ -592,6 +592,7 @@ export interface GameHUDState {
   chipCursor: [number, number];
   chipPicked: [ChipId | null, ChipId | null];
   chipRerollsLeft?: [number, number];
+  chipComebackTier?: [0 | 1 | 2, 0 | 1 | 2];
   chronoActive?: boolean;
   players: [PlayerRuntimeHUD, PlayerRuntimeHUD];
   connectedGamepads: number;

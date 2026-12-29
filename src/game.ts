@@ -278,6 +278,7 @@ export class GameController {
   private chipCursor: [number, number] = [0, 0];
   private chipPicked: [ChipId | null, ChipId | null] = [null, null];
   private chipRerollsLeft: [number, number] = [2, 2];
+  private chipComebackTier: [0 | 1 | 2, 0 | 1 | 2] = [0, 0];
 
   // 主循环与 FPS 计数
   private rafId = 0;
@@ -795,38 +796,78 @@ export class GameController {
     if (this.chipPicked[idx] !== null) return;
     if (this.chipRerollsLeft[idx] <= 0) return;
     this.chipRerollsLeft[idx]--;
-    this.chipChoices[idx] = this.drawThreeChips(idx, this.chipChoices[idx]);
+    this.chipChoices[idx] = this.drawThreeChips(idx, this.chipChoices[idx], this.chipComebackTier[idx]);
     this.chipCursor[idx] = 0;
     this.audio.playCharSwitch();
     this.emitHud();
   }
 
-  private drawThreeChips(idx: PlayerIndex, excludeIds: ChipId[] = []): ChipId[] {
+  private computeComebackTier(idx: PlayerIndex): 0 | 1 | 2 {
+    const oppIdx: PlayerIndex = idx === 0 ? 1 : 0;
+    const deficit = this.players[oppIdx].score - this.players[idx].score;
+    if (deficit >= 5) return 2;
+    if (deficit >= 3) return 1;
+    return 0;
+  }
+
+  private drawThreeChips(idx: PlayerIndex, excludeIds: ChipId[] = [], comebackTier: 0 | 1 | 2 = 0): ChipId[] {
     const owned = this.players[idx].chips;
-    let pool = CHIP_ORDER.filter((id) => !owned.includes(id) && !excludeIds.includes(id));
+    const allUnowned = CHIP_ORDER.filter((id) => !owned.includes(id));
+    if (allUnowned.length === 0) return [];
+    let pool = allUnowned.filter((id) => !excludeIds.includes(id));
     if (pool.length < 3) {
-      pool = CHIP_ORDER.filter((id) => !owned.includes(id));
+      pool = [...allUnowned];
     }
     const weights: Record<ChipRarity, number> =
-      this.totalPointsScored <= 5
-        ? { silver: 0.4, gold: 0.4, prismatic: 0.2 }
-        : { silver: 0.2, gold: 0.45, prismatic: 0.35 };
+      comebackTier === 2
+        ? { silver: 0.02, gold: 0.43, prismatic: 0.55 }
+        : comebackTier === 1
+          ? { silver: 0.08, gold: 0.52, prismatic: 0.4 }
+          : this.totalPointsScored <= 5
+            ? { silver: 0.4, gold: 0.4, prismatic: 0.2 }
+            : { silver: 0.2, gold: 0.45, prismatic: 0.35 };
     const picked: ChipId[] = [];
     const remain = [...pool];
-    while (picked.length < 3 && remain.length > 0) {
+    const targetCount = Math.min(3, allUnowned.length);
+
+    const takeWeighted = (filterFn?: (id: ChipId) => boolean): boolean => {
+      let candidates = remain.filter((id) => !picked.includes(id) && (!filterFn || filterFn(id)));
+      if (candidates.length === 0) {
+        candidates = allUnowned.filter((id) => !picked.includes(id) && (!filterFn || filterFn(id)));
+      }
+      if (candidates.length === 0) return false;
       let totalW = 0;
-      for (const id of remain) totalW += weights[CHIPS[id].rarity];
+      for (const id of candidates) totalW += weights[CHIPS[id].rarity];
       let roll = Math.random() * totalW;
-      let chosenIdx = remain.length - 1;
-      for (let i = 0; i < remain.length; i++) {
-        roll -= weights[CHIPS[remain[i]].rarity];
+      let chosen = candidates[candidates.length - 1];
+      for (const id of candidates) {
+        roll -= weights[CHIPS[id].rarity];
         if (roll <= 0) {
-          chosenIdx = i;
+          chosen = id;
           break;
         }
       }
-      picked.push(remain[chosenIdx]);
-      remain.splice(chosenIdx, 1);
+      picked.push(chosen);
+      const rIdx = remain.indexOf(chosen);
+      if (rIdx >= 0) remain.splice(rIdx, 1);
+      return true;
+    };
+
+    if (comebackTier === 2) {
+      takeWeighted((id) => CHIPS[id].rarity === 'prismatic');
+      takeWeighted((id) => CHIPS[id].rarity !== 'silver');
+    } else if (comebackTier === 1) {
+      takeWeighted((id) => CHIPS[id].rarity !== 'silver');
+      takeWeighted((id) => CHIPS[id].rarity !== 'silver');
+    }
+    while (picked.length < targetCount) {
+      if (!takeWeighted()) break;
+    }
+    for (let i = picked.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = picked[i];
+      picked[i] = picked[j];
+      picked[j] = tmp;
     }
     return picked;
   }
@@ -842,6 +883,7 @@ export class GameController {
     this.totalPointsScored = 0;
     this.lastChipPoint = 0;
     this.chipRerollsLeft = this.targetScore >= 30 ? [5, 5] : [3, 3];
+    this.chipComebackTier = [0, 0];
     this.serverIndex = 0;
     this.callout = null;
     this.ai.reset();
@@ -3537,8 +3579,17 @@ export class GameController {
     this.chipSelectTimer = 10.0;
     this.chipPicked = [null, null];
     this.chipCursor = [0, 0];
+    this.chipComebackTier = [this.computeComebackTier(0), this.computeComebackTier(1)];
+    for (const idx of [0, 1] as PlayerIndex[]) {
+      if ((idx === 0 || this.playMode === '2p') && this.chipComebackTier[idx] === 2 && this.players[idx].chips.length < CHIP_ORDER.length) {
+        this.chipRerollsLeft[idx] += 1;
+      }
+    }
 
-    this.chipChoices = [this.drawThreeChips(0), this.drawThreeChips(1)];
+    this.chipChoices = [
+      this.drawThreeChips(0, [], this.chipComebackTier[0]),
+      this.drawThreeChips(1, [], this.chipComebackTier[1]),
+    ];
     if (this.chipChoices[0].length === 0) this.chipPicked[0] = 'giant_racket';
     if (this.playMode === '1p') {
       const rank: Record<ChipRarity, number> = { prismatic: 3, gold: 2, silver: 1 };
@@ -3560,7 +3611,14 @@ export class GameController {
       this.prepareNextPoint();
       return;
     }
-    this.showBanner('超频海克斯三选一！（本局不重复）', '#c084fc', 1.4);
+    const maxHumanTier = this.playMode === '2p' ? Math.max(this.chipComebackTier[0], this.chipComebackTier[1]) : this.chipComebackTier[0];
+    if (maxHumanTier === 2) {
+      this.showBanner('绝境翻盘加成触发！必出棱彩 + 送 1 次刷新！', '#ec4899', 1.8);
+    } else if (maxHumanTier === 1) {
+      this.showBanner('逆风翻盘加成触发！保底高稀有海克斯！', '#f59e0b', 1.6);
+    } else {
+      this.showBanner('超频海克斯三选一！（本局不重复）', '#c084fc', 1.4);
+    }
     this.emitHud();
   }
 
@@ -3828,6 +3886,7 @@ export class GameController {
       chipCursor: [this.chipCursor[0], this.chipCursor[1]],
       chipPicked: [this.chipPicked[0], this.chipPicked[1]],
       chipRerollsLeft: [this.chipRerollsLeft[0], this.chipRerollsLeft[1]],
+      chipComebackTier: [this.chipComebackTier[0], this.chipComebackTier[1]],
       chronoActive: this.players[0].chronoTimer > 0 || this.players[1].chronoTimer > 0,
       players: [makePlayerHud(0), makePlayerHud(1)],
       connectedGamepads: this.inputMgr.getConnectedGamepadCount(),
@@ -3851,6 +3910,9 @@ export class GameController {
         p1RacketScale: this.players[0].rig.getRacketScale(),
         p1SweetRadius: this.getSweetRadius(this.players[0]),
         p1Chips: this.players[0].chips.slice(),
+        chipComebackTier: [this.chipComebackTier[0], this.chipComebackTier[1]],
+        chipRerollsLeft: [this.chipRerollsLeft[0], this.chipRerollsLeft[1]],
+        chipChoices: [this.chipChoices[0].slice(), this.chipChoices[1].slice()],
         ultCinematic: this.getUltCinematicHud(),
         tutorialActive: this.tutorialActive,
         tutorialStep: this.tutorialActive ? this.tutorialPhase : null,
@@ -3868,6 +3930,12 @@ export class GameController {
       setControlMode: (idx: PlayerIndex, m: ControlMode) => this.setControlMode(idx, m),
       setEnergy: (idx: PlayerIndex, val: number) => {
         this.players[idx].energy = Math.max(0, Math.min(100, val));
+        this.emitHud();
+      },
+      setScores: (s0: number, s1: number) => {
+        this.players[0].score = Math.max(0, Math.floor(s0));
+        this.players[1].score = Math.max(0, Math.floor(s1));
+        this.totalPointsScored = this.players[0].score + this.players[1].score;
         this.emitHud();
       },
       openChipSelect: () => {

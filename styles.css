@@ -1329,6 +1329,7 @@ input {
   width: 100%;
   max-width: 1180px;
   display: grid;
+  align-items: stretch;
   gap: 18px;
 }
 
@@ -1344,12 +1345,44 @@ input {
 .chip-panel {
   background: var(--panel);
   color: var(--text);
+  border: 2px solid transparent;
   border-radius: 16px;
   padding: 16px 14px;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
   box-shadow: 0 20px 44px rgba(2, 6, 23, 0.35);
+}
+
+.chip-panel.comeback-tier-1 {
+  border: 2px solid rgba(245, 158, 11, 0.78);
+}
+
+.chip-panel.comeback-tier-2 {
+  border: 2px solid rgba(236, 72, 153, 0.88);
+  box-shadow: 0 20px 44px rgba(2, 6, 23, 0.4), 0 0 26px rgba(236, 72, 153, 0.28);
+}
+
+.chip-comeback-badge {
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.3px;
+}
+
+.chip-comeback-badge.tier-1 {
+  background: linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%);
+  color: #b45309;
+  border: 1.5px solid #f59e0b;
+}
+
+.chip-comeback-badge.tier-2 {
+  background: linear-gradient(90deg, #fdf2f8 0%, #faf5ff 50%, #fffbeb 100%);
+  color: #be185d;
+  border: 1.5px solid #ec4899;
 }
 
 .chip-head-row {
@@ -1394,6 +1427,7 @@ input {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
+  flex: 1;
 }
 
 .chip-card {

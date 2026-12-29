@@ -135,7 +135,8 @@ export class UIManager {
     }
     if (state.screen === 'chip_select') {
       const rr = state.chipRerollsLeft ?? [0, 0];
-      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${p0.chips.length}|${p1.chips.length}`;
+      const cb = state.chipComebackTier ?? [0, 0];
+      return `chip|${state.playMode}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
     }
     return `over|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}`;
   }
@@ -329,7 +330,7 @@ export class UIManager {
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
                   <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.5]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.6]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -428,7 +429,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.5]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.6]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -960,16 +961,25 @@ export class UIManager {
 
   private buildChipSelect(state: GameHUDState): void {
     const rerolls = state.chipRerollsLeft ?? [0, 0];
+    const comebacks = state.chipComebackTier ?? [0, 0];
     const renderSide = (idx: PlayerIndex) => {
       const choices = state.chipChoices[idx];
       const picked = state.chipPicked[idx];
       const rrLeft = rerolls[idx];
+      const cbTier = comebacks[idx];
+      const comebackHtml =
+        cbTier === 2
+          ? `<div class="chip-comeback-badge tier-2">绝境翻盘加成 · 必出棱彩 + 送 1 次换一批</div>`
+          : cbTier === 1
+            ? `<div class="chip-comeback-badge tier-1">逆风翻盘加成 · 保底至少 2 张金/彩</div>`
+            : '';
       return `
-        <div class="chip-panel">
+        <div class="chip-panel comeback-tier-${cbTier}">
           <div class="chip-head-row">
             <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选一张海克斯</h3>
             <button class="chip-reroll-btn" data-action="reroll-chip" data-player="${idx}" ${picked !== null || rrLeft <= 0 ? 'disabled' : ''}>换一批 (${rrLeft})</button>
           </div>
+          ${comebackHtml}
           <div class="chip-list">
             ${choices
               .map((cid, ci) => {
@@ -992,7 +1002,7 @@ export class UIManager {
 
     this.root.innerHTML = `
       <div class="overlay chip-overlay">
-        <div id="chip-timer" class="chip-timer">海克斯三选一 · ${Math.ceil(state.chipSelectTimer)}s</div>
+        <div id="chip-timer" class="chip-timer">海克斯三选一（${state.players[0].score} : ${state.players[1].score}）· ${Math.ceil(state.chipSelectTimer)}s</div>
         <div class="chip-grid ${state.playMode === '2p' ? 'two-col' : 'one-col'}">
           ${renderSide(0)}
           ${state.playMode === '2p' ? renderSide(1) : ''}
@@ -1003,7 +1013,7 @@ export class UIManager {
 
   private patchChipSelect(state: GameHUDState): void {
     const timerEl = document.getElementById('chip-timer');
-    if (timerEl) timerEl.textContent = `海克斯三选一 · ${Math.ceil(state.chipSelectTimer)}s`;
+    if (timerEl) timerEl.textContent = `海克斯三选一（${state.players[0].score} : ${state.players[1].score}）· ${Math.ceil(state.chipSelectTimer)}s`;
   }
 
   private buildMatchOver(state: GameHUDState): void {
