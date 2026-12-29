@@ -329,7 +329,7 @@ export class UIManager {
                     <div class="calib-axis"><em>上下甩·扣杀</em><div class="calib-bar"><div id="calib-v-${idx}" class="calib-fill orange" style="width:${pctV}%"></div></div></div>
                   </div>
                   <div class="calib-rule">自动跑位吸附 · 左右甩切削 · 上下甩扣杀 · 按住 RT/ZR 甩放必杀</div>
-                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.4]</div>` : ''}
+                  ${nsConnected ? `<div id="ns-diag-${idx}" class="calib-rule" style="color:#0369a1">X(侧翻) 0 · Y(上下) 0 · Z(左右) 0 · 垂加 0.00g [v5.5]</div>` : ''}
                   ${
                     !nsConnected && p.input.motionHintVisible
                       ? `<div class="calib-hint">未连 NS 原生陀螺仪时走全局映射 RS（或点上方按钮直连 NS 模式手柄；若无反应请先退出 Steam）</div>`
@@ -344,7 +344,7 @@ export class UIManager {
   }
 
   private buildReady(state: GameHUDState): void {
-    const scoreOpts = state.ruleset === 'classic' ? [5, 7] : [7, 9];
+    const scoreOpts = state.ruleset === 'classic' ? [5, 7] : [15, 30];
     const is2p = state.playMode === '2p';
     const p0Spec = CHARACTERS[state.players[0].charId];
     const p1Spec = CHARACTERS[state.players[1].charId];
@@ -361,7 +361,7 @@ export class UIManager {
           <div class="switch-group">
             ${scoreOpts
               .map(
-                (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${sc} 分制</button>`,
+                (sc) => `<button class="seg-btn ${state.targetScore === sc ? 'active' : ''}" data-action="score-target" data-score="${sc}">${state.ruleset === 'chaos' ? `${sc} 局` : `${sc} 分制`}</button>`,
               )
               .join('')}
           </div>
@@ -428,7 +428,7 @@ export class UIManager {
       const nsDiagEl = document.getElementById(`ns-diag-${idx}`);
       if (nsDiagEl && p.input.nsGyro) {
         const ns = p.input.nsGyro;
-        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.4]`;
+        const dTxt = `X(侧翻) ${Math.round(ns.rollDps ?? 0)} · Y(上下) ${Math.round(ns.pitchDps ?? 0)} · Z(左右) ${Math.round(ns.yawDps ?? 0)} · 垂加 ${(ns.vertAccelG ?? 0).toFixed(2)}g [v5.5]`;
         if (nsDiagEl.textContent !== dTxt) nsDiagEl.textContent = dTxt;
       }
     }
@@ -627,7 +627,7 @@ export class UIManager {
             <div class="score-pill">
               <span id="sc-p1" class="sc p1">${state.players[0].score}</span>
               <span class="sc-mid">
-                <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : `${state.ruleset === 'classic' ? '经典' : '乱斗'} · ${state.targetScore}分`}</b>
+                <b>${tut?.freePractice ? '练习场' : tut?.active ? '实战教学' : state.ruleset === 'classic' ? `经典 · ${state.targetScore}分` : `乱斗 · ${state.targetScore}局`}</b>
                 <small id="sc-rally">${tut?.freePractice ? '无限喂球' : tut?.active ? `步骤 ${tut.stepIndex}/${tut.totalSteps}` : '待发球'}</small>
               </span>
               <span id="sc-p2" class="sc p2">${state.players[1].score}</span>

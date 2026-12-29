@@ -14,11 +14,28 @@ interface HIDInputReportEventLike {
   reportId: number;
 }
 
+interface HIDReportItemLike {
+  reportSize?: number;
+  reportCount?: number;
+}
+
+interface HIDReportInfoLike {
+  reportId: number;
+  items?: HIDReportItemLike[];
+}
+
+interface HIDCollectionInfoLike {
+  usagePage: number;
+  usage: number;
+  outputReports?: HIDReportInfoLike[];
+}
+
 interface HIDDeviceLike {
   opened: boolean;
   vendorId: number;
   productId: number;
   productName: string;
+  collections?: HIDCollectionInfoLike[];
   open(): Promise<void>;
   close(): Promise<void>;
   sendReport(reportId: number, data: BufferSource): Promise<void>;
@@ -81,6 +98,9 @@ interface SlotState {
   zlHeld: boolean;
   zrHeld: boolean;
   lastUpdateMs: number;
+  zeroImuPackets: number;
+  wakeRetries: number;
+  lastWakeRetryMs: number;
 }
 
 function createEmptySlot(): SlotState {
@@ -122,6 +142,9 @@ function createEmptySlot(): SlotState {
     zlHeld: false,
     zrHeld: false,
     lastUpdateMs: 0,
+    zeroImuPackets: 0,
+    wakeRetries: 0,
+    lastWakeRetryMs: 0,
   };
 }
 
@@ -159,12 +182,34 @@ export class NsGyroManager {
     });
   }
 
+  private isGamepadDevice(dev: HIDDeviceLike): boolean {
+    if (!dev.collections || dev.collections.length === 0) return true;
+    return dev.collections.some((c) => c.usagePage === 0x0001 && (c.usage === 0x0004 || c.usage === 0x0005));
+  }
+
+  private getOutputReportLength(device: HIDDeviceLike, reportId: number, fallback: number): number {
+    if (!device.collections) return fallback;
+    for (const col of device.collections) {
+      if (!col.outputReports) continue;
+      for (const rep of col.outputReports) {
+        if (rep.reportId !== reportId || !rep.items) continue;
+        let totalBits = 0;
+        for (const item of rep.items) {
+          totalBits += (item.reportSize ?? 0) * (item.reportCount ?? 0);
+        }
+        const bytes = Math.ceil(totalBits / 8);
+        if (bytes > 0) return bytes;
+      }
+    }
+    return fallback;
+  }
+
   public async tryAutoReconnect(): Promise<void> {
     const hid = this.getHid();
     if (!hid) return;
     try {
       const devices = await hid.getDevices();
-      const switchDevices = devices.filter((d) => d.vendorId === 0x057e);
+      const switchDevices = devices.filter((d) => d.vendorId === 0x057e && this.isGamepadDevice(d));
       for (const dev of switchDevices) {
         if (this.slots[0].device === dev || this.slots[1].device === dev) continue;
         const targetIdx: PlayerIndex | null = !this.slots[0].device ? 0 : !this.slots[1].device ? 1 : null;
@@ -183,10 +228,15 @@ export class NsGyroManager {
     }
     try {
       const filters: HIDDeviceFilterLike[] = allowAnyHid
-        ? []
+        ? [
+            { usagePage: 0x0001, usage: 0x0005 },
+            { usagePage: 0x0001, usage: 0x0004 },
+          ]
         : [
-            { vendorId: 0x057e, productId: 0x2009 }, // Switch Pro Controller
-            { vendorId: 0x057e }, // 兼容其他 Nintendo NS 模式 VID/PID
+            { vendorId: 0x057e, productId: 0x2009, usagePage: 0x0001, usage: 0x0005 },
+            { vendorId: 0x057e, productId: 0x2009, usagePage: 0x0001, usage: 0x0004 },
+            { vendorId: 0x057e, usagePage: 0x0001, usage: 0x0005 },
+            { vendorId: 0x057e, usagePage: 0x0001, usage: 0x0004 },
           ];
       const devices = await hid.requestDevice({ filters });
       if (!devices || devices.length === 0) {
@@ -279,14 +329,23 @@ export class NsGyroManager {
   }
 
   private async trySendUsbHandshake(device: HIDDeviceLike): Promise<void> {
-    for (const cmd of [0x02, 0x03, 0x04]) {
-      try {
-        await device.sendReport(0x80, new Uint8Array([cmd]));
-        await sleepMs(35);
-      } catch {
-        // 蓝牙或无需握手的固件直接跳过
-        break;
+    const primaryLen = this.getOutputReportLength(device, 0x80, 63);
+    const lens = Array.from(new Set([primaryLen, 63, 1]));
+    for (const cmd of [0x01, 0x02, 0x03, 0x04]) {
+      let sent = false;
+      for (const len of lens) {
+        try {
+          const buf = new Uint8Array(Math.max(1, len));
+          buf[0] = cmd;
+          await device.sendReport(0x80, buf);
+          sent = true;
+          break;
+        } catch {
+          // 尝试下一种输出包长
+        }
       }
+      if (!sent) break;
+      await sleepMs(45);
     }
   }
 
@@ -295,18 +354,30 @@ export class NsGyroManager {
     const dev = slot.device;
     if (!dev || !dev.opened) return;
     // Report ID 0x01 的 data 载荷（不含 Report ID 本身）：[counter, 8B rumble, subcmd, ...args]
-    const payload = new Uint8Array(48);
-    payload[0] = slot.subcmdCounter & 0x0f;
+    const counter = slot.subcmdCounter & 0x0f;
     slot.subcmdCounter = (slot.subcmdCounter + 1) & 0x0f;
-    // bytes 1..8 保持 0（空震动数据，仅初始化协议，不绕过标准震动通道）
-    payload[9] = subcmd & 0xff;
-    for (let i = 0; i < args.length && 10 + i < payload.length; i++) {
-      payload[10 + i] = args[i] & 0xff;
-    }
+    const targetLen = Math.max(10 + args.length, this.getOutputReportLength(dev, 0x01, 63));
+    const fallbackLen = targetLen === 63 ? 48 : 63;
+
+    const buildPayload = (len: number): Uint8Array<ArrayBuffer> => {
+      const payload = new Uint8Array(new ArrayBuffer(len));
+      payload[0] = counter;
+      // bytes 1..8 保持 0（空震动数据，仅初始化协议，不绕过标准震动通道）
+      payload[9] = subcmd & 0xff;
+      for (let i = 0; i < args.length && 10 + i < payload.length; i++) {
+        payload[10 + i] = args[i] & 0xff;
+      }
+      return payload;
+    };
+
     try {
-      await dev.sendReport(0x01, payload);
+      await dev.sendReport(0x01, buildPayload(targetLen));
     } catch {
-      // 个别接收器模式拒绝子命令时静默记录，界面通过 packetRateHz=0 提示
+      try {
+        await dev.sendReport(0x01, buildPayload(fallbackLen));
+      } catch {
+        // 个别接收器模式拒绝子命令时静默记录，界面通过 packetRateHz=0 / 全零唤醒提示
+      }
     }
   }
 
@@ -368,6 +439,22 @@ export class NsGyroManager {
       const rawGx = d.getInt16(off + 6, true) * GYRO_DPS_PER_LSB;
       const rawGy = d.getInt16(off + 8, true) * GYRO_DPS_PER_LSB;
       const rawGz = d.getInt16(off + 10, true) * GYRO_DPS_PER_LSB;
+
+      if (s === 0) {
+        if (rawAx === 0 && rawAy === 0 && rawAz === 0 && rawGx === 0 && rawGy === 0 && rawGz === 0) {
+          slot.zeroImuPackets++;
+          if (slot.zeroImuPackets >= 12 && slot.wakeRetries < 4 && nowMs - slot.lastWakeRetryMs > 600) {
+            slot.zeroImuPackets = 0;
+            slot.wakeRetries++;
+            slot.lastWakeRetryMs = nowMs;
+            void this.sendSubcommand(playerIdx, 0x40, [0x01]).then(() =>
+              this.sendSubcommand(playerIdx, 0x03, [0x30]),
+            );
+          }
+        } else {
+          slot.zeroImuPackets = 0;
+        }
+      }
 
       if (!slot.gravInit) {
         slot.gravX = rawAx;

@@ -647,7 +647,7 @@ export class GameController {
     this.audio.unlock();
     this.audio.playUiSelect();
     this.ruleset = ruleset;
-    this.targetScore = ruleset === 'classic' ? 5 : 7;
+    this.targetScore = ruleset === 'classic' ? 5 : 15;
     this.emitHud();
   }
 
@@ -808,7 +808,7 @@ export class GameController {
       pool = CHIP_ORDER.filter((id) => !owned.includes(id));
     }
     const weights: Record<ChipRarity, number> =
-      this.totalPointsScored <= 2
+      this.totalPointsScored <= 5
         ? { silver: 0.4, gold: 0.4, prismatic: 0.2 }
         : { silver: 0.2, gold: 0.45, prismatic: 0.35 };
     const picked: ChipId[] = [];
@@ -841,7 +841,7 @@ export class GameController {
     this.winnerIndex = null;
     this.totalPointsScored = 0;
     this.lastChipPoint = 0;
-    this.chipRerollsLeft = [2, 2];
+    this.chipRerollsLeft = this.targetScore >= 30 ? [5, 5] : [3, 3];
     this.serverIndex = 0;
     this.callout = null;
     this.ai.reset();
@@ -3506,7 +3506,10 @@ export class GameController {
       return;
     }
 
-    if (this.ruleset === 'chaos' && this.totalPointsScored - this.lastChipPoint >= 2) {
+    const hasUnowned =
+      CHIP_ORDER.some((id) => !this.players[0].chips.includes(id)) ||
+      (this.playMode === '2p' && CHIP_ORDER.some((id) => !this.players[1].chips.includes(id)));
+    if (this.ruleset === 'chaos' && hasUnowned && this.totalPointsScored - this.lastChipPoint >= 5) {
       this.lastChipPoint = this.totalPointsScored;
       this.enterChipSelect();
       return;
@@ -3536,6 +3539,7 @@ export class GameController {
     this.chipCursor = [0, 0];
 
     this.chipChoices = [this.drawThreeChips(0), this.drawThreeChips(1)];
+    if (this.chipChoices[0].length === 0) this.chipPicked[0] = 'giant_racket';
     if (this.playMode === '1p') {
       const rank: Record<ChipRarity, number> = { prismatic: 3, gold: 2, silver: 1 };
       const aiChoices = this.chipChoices[1];
@@ -3548,6 +3552,13 @@ export class GameController {
       } else {
         this.chipPicked[1] = 'giant_racket';
       }
+    } else if (this.chipChoices[1].length === 0) {
+      this.chipPicked[1] = 'giant_racket';
+    }
+    if (this.chipPicked[0] !== null && this.chipPicked[1] !== null) {
+      this.screen = 'playing';
+      this.prepareNextPoint();
+      return;
     }
     this.showBanner('超频海克斯三选一！（本局不重复）', '#c084fc', 1.4);
     this.emitHud();
