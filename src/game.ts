@@ -3,7 +3,7 @@ import { AudioEngine } from './audio';
 import { renderMatchPosterDataUrl } from './poster';
 import { AiController } from './ai';
 import { BallSpecialType, TennisBall } from './ball';
-import { CharacterRig, ModelRepository } from './characters';
+import { CharacterRig, ClipPenetrationEntry, ModelRepository, SwingHand } from './characters';
 import { InputManager } from './input';
 import { RumbleManager } from './rumble';
 import { SceneManager } from './scene';
@@ -310,6 +310,17 @@ export class GameController {
   private ballIdSeq = 1;
   private previewModelsMode = false;
   private previewExtraRig: CharacterRig | null = null;
+  private posePreviewState: {
+    active: boolean;
+    charId: CharacterId;
+    clip: string;
+    t: number;
+    view: 'front' | 'side';
+    savedScreen: ScreenMode;
+    savedP1Char: CharacterId;
+    savedP2Char: CharacterId;
+    savedP2Visible: boolean;
+  } | null = null;
 
   private rallyCount = 0;
   private serverIndex: PlayerIndex = 0;
@@ -646,7 +657,8 @@ export class GameController {
       tier: 0,
       fromServe: true,
     });
-    this.players[1].rig.playAnim('Swing_R', 0.35);
+    this.players[1].rig.playSwing('serve', 'fore', true);
+    this.players[0].rig.playSplitStep();
     this.audio.playHit(0.5, 0, false);
     this.showBanner('陪练发球来袭！准备实战教学', '#00d4ff', 2.0);
     this.sceneMgr.updateScoreboard(0, 0, 0, '新手实战教学');
@@ -1642,7 +1654,18 @@ export class GameController {
     const wasPaused = this.paused;
     this.handleUiInput(inputs);
 
-    if (this.screen === 'playing' && !this.paused) {
+    if (this.posePreviewState?.active) {
+      this.players[0].rig.root.visible = true;
+      this.players[0].rig.root.position.set(0, 0, 2.2);
+      // 角色永远保持面向 +Z（rotation.y=0），只绕角色移动相机以得到货真价实的正交 90° 侧视图
+      this.players[0].rig.root.rotation.y = 0;
+      this.players[0].rig.freezePoseForPreview(this.posePreviewState.clip, this.posePreviewState.t);
+      this.players[0].rig.updateVisuals(0, 0, null, 0, false, 0, false, false, false, false);
+      this.players[1].rig.root.visible = false;
+      this.sceneMgr.setAimMarker(0, false);
+      this.sceneMgr.setAimMarker(1, false);
+      this.sceneMgr.setParryWindowIndicator(false);
+    } else if (this.screen === 'playing' && !this.paused) {
       if (prevScreen === 'playing' && !wasPaused) {
         if (this.tutorialActive && this.tutorialPhase !== 'free_practice') {
           this.updateTutorialGameplay(simDt, rawDt, inputs[0]);
@@ -2062,7 +2085,7 @@ export class GameController {
     }
   }
 
-  private fireUltimateBall(hitter: FighterState, _defender: FighterState): void {
+  private fireUltimateBall(hitter: FighterState, defender: FighterState): void {
     let ball = this.balls.find((b) => b.active && !b.isDecoy && b.hitCooldown <= 0 && (hitter.idx === 0 ? b.position.z > -1.0 : b.position.z < 1.0));
     if (!ball) ball = this.balls.find((b) => b.active && !b.isDecoy) ?? this.balls[0];
     if (!ball) return;
@@ -2168,7 +2191,8 @@ export class GameController {
       this.showBanner('轨道激光·折线脉冲炮！', '#00d4ff', 1.2);
     }
 
-    hitter.rig.playAnim(hitter.idx === 0 ? 'Swing_R' : 'Swing_L', 0.36);
+    hitter.rig.playSwing('smash', this.handFor(hitter, targetX), true);
+    defender.rig.playSplitStep();
     this.shakeAmp = Math.max(this.shakeAmp, 0.34);
     this.hitstopTimer = 0.055;
   }
@@ -2215,7 +2239,8 @@ export class GameController {
     const accentHex =
       ball.special === 'ice_ult' ? 0x38bdf8 : ball.special === 'meteor_ult' ? 0xf55b00 : 0x00d4ff;
 
-    defender.rig.playAnim('PerfectParry', 0.42);
+    defender.rig.playSwing('parry', this.handFor(defender, ball.position.x), true);
+    attacker.rig.playSplitStep();
     defender.rig.triggerHitFlash(0xffffff, 0.08);
     defender.fovPunch = 1.0;
     defender.parryWhiffTimer = 0;
@@ -2719,7 +2744,8 @@ export class GameController {
             special: 'normal',
             tier: 0,
           });
-          p1.rig.playAnim('Swing_R', 0.28);
+          p1.rig.playSwing(this.kindFor('right', 0.55, ball), this.handFor(p1, ball.position.x), true);
+          p2.rig.playSplitStep();
           this.sceneMgr.spawnSwingSlash(new THREE.Vector3(p1.x, 1.35, p1.z - 0.5), 1, 'right', 0x00d4ff, 1.0);
           this.audio.playHit(0.55, 0, false);
           this.addEnergy(p1, 15, '2D 瞄准回球');
@@ -2840,7 +2866,8 @@ export class GameController {
           special: 'normal',
           tier: 0,
         });
-        p2.rig.playAnim('Swing_L', 0.28);
+        p2.rig.playSwing('drive', this.handFor(p2, p2.x), true);
+        p1.rig.playSplitStep();
         this.audio.playHit(0.45, 0, false);
       } else if (this.tutorialHitDone && ball.lastHitter === 1 && ball.position.z >= 5.2) {
         ball.setIdlePosition(p1.x + 0.18, 1.35, p1.z - 0.85);
@@ -2865,7 +2892,8 @@ export class GameController {
           special: 'normal',
           tier: 0,
         });
-        p2.rig.playAnim('Swing_L', 0.28);
+        p2.rig.playSwing('drive', this.handFor(p2, p2.x), true);
+        p1.rig.playSplitStep();
         this.audio.playHit(0.45, 0, false);
       } else if (this.tutorialHitDone && ball.lastHitter === 1 && ball.position.z >= 5.2) {
         ball.setIdlePosition(p1.x + 0.18, 1.4, p1.z - 0.85);
@@ -2892,7 +2920,8 @@ export class GameController {
           special: 'ice_ult',
           tier: 2,
         });
-        p2.rig.playAnim('Swing_R', 0.3);
+        p2.rig.playSwing('smash', this.handFor(p2, p2.x), true);
+        p1.rig.playSplitStep();
         this.audio.playIceCast();
       } else if (this.tutorialHitDone && ball.lastHitter === 1 && ball.position.z >= p1.z - 1.55) {
         ball.setIdlePosition(p1.x + 0.32, 1.18, p1.z - 0.88);
@@ -2920,7 +2949,8 @@ export class GameController {
           special: 'normal',
           tier: 1,
         });
-        p2.rig.playAnim('Swing_L', 0.28);
+        p2.rig.playSwing('drive', this.handFor(p2, p2.x), true);
+        p1.rig.playSplitStep();
         this.audio.playHit(0.55, 1, false);
       } else if (this.tutorialHitDone && ball.lastHitter === 1 && ball.position.z >= 5.0) {
         ball.setIdlePosition(p1.x + 0.1, 1.35, p1.z - 0.85);
@@ -3004,6 +3034,21 @@ export class GameController {
     const isFpv = !!this.ultCinematic?.active && this.ultCinematic.owner === 0 && this.ultCinematic.phase !== 'recover';
     p1.rig.root.position.set(p1.x, 0, p1.z);
     p1.rig.root.rotation.y = Math.PI;
+    p1.rig.setLocomotion(-(p1.vx / Math.max(0.1, baseSpeed)), -(p1.vz / Math.max(0.1, baseSpeed)));
+    if (ball.active && ball.lastHitter === 1) {
+      const distT = Math.hypot(ball.position.x - p1.x, ball.position.z - p1.z);
+      const etaT = ball.postBounce ? 0.05 : Math.max(0.06, ball.duration - ball.flightTime);
+      if (etaT < 0.55 && distT < this.getSweetRadius(p1) + 2.0) {
+        p1.rig.setAnticipation(
+          this.handFor(p1, ball.position.x),
+          inp.chargingSide === 'left' ? 'slice' : inp.chargingSide === 'right' ? this.kindFor('right', this.tutorialLiveDepth, ball) : 'drive',
+        );
+      } else {
+        p1.rig.setAnticipation(null, 'drive');
+      }
+    } else {
+      p1.rig.setAnticipation(null, 'drive');
+    }
     p1.rig.updateVisuals(
       dt,
       moveLen,
@@ -3046,7 +3091,8 @@ export class GameController {
       special: mode === 'slice' ? 'ice_slice' : 'flame_power',
       tier: mode === 'slice' ? 1 : 2,
     });
-    p1.rig.playAnim(mode === 'slice' ? 'Swing_L' : 'Swing_R', 0.28);
+    p1.rig.playSwing(mode === 'slice' ? 'slice' : this.kindFor('right', depth, ball), this.handFor(p1, ball.position.x), true);
+    this.players[1].rig.playSplitStep();
 
     if (mode === 'slice') {
       this.sceneMgr.spawnSwingSlash(startPos, 1, 'left', 0x22d3ee, 1.15);
@@ -3480,6 +3526,10 @@ export class GameController {
         !(this.playMode === '1p' && p.idx === 1);
       p.rig.root.position.set(p.x, 0, p.z);
       p.rig.root.rotation.y = p.idx === 0 ? Math.PI : 0;
+      const locoSign = p.idx === 0 ? -1 : 1;
+      const safeSpd = Math.max(0.1, baseSpeed);
+      p.rig.setLocomotion((p.vx / safeSpd) * locoSign, (p.vz / safeSpd) * locoSign);
+      this.updateAnticipationForPlayer(p, chargeSide, chargeDepth);
       p.rig.updateVisuals(
         dt,
         moveLen,
@@ -3584,7 +3634,8 @@ export class GameController {
         });
         const facingSign: 1 | -1 = server.idx === 0 ? 1 : -1;
         const swingSide = toss.side === 'left' ? 'left' : 'right';
-        server.rig.playAnim(swingSide === 'left' ? 'Swing_L' : 'Swing_R', 0.28);
+        server.rig.playSwing('serve', 'fore', true);
+        this.players[server.idx === 0 ? 1 : 0].rig.playSplitStep();
         this.sceneMgr.spawnSwingSlash(
           start,
           facingSign,
@@ -3602,6 +3653,57 @@ export class GameController {
     this.serveBounceTime += dt;
     const bounceY = 0.24 + Math.abs(Math.sin(this.serveBounceTime * 4.4)) * 1.12;
     ball.setIdlePosition(server.x + sideOff, bounceY, server.z + fwdOff);
+  }
+
+  private handFor(p: FighterState, ballX: number): SwingHand {
+    // idx0 旋转 π 后右手在 +X；idx1 朝向 0 右手在 -X
+    return (ballX - p.x) * (p.idx === 0 ? 1 : -1) >= -0.15 ? 'fore' : 'back';
+  }
+
+  private kindFor(side: SwingSide, depth: number, ball: TennisBall | null): 'drive' | 'slice' | 'smash' {
+    if (ball && (ball.position.y >= 1.9 || (side === 'right' && depth >= 0.8 && ball.position.y >= 1.3))) {
+      return 'smash';
+    }
+    return side === 'left' ? 'slice' : 'drive';
+  }
+
+  private updateAnticipationForPlayer(
+    p: FighterState,
+    chargeSide: 'left' | 'right' | 'dual' | null,
+    chargeDepth: number,
+  ): void {
+    if (this.waitingForServe) {
+      p.rig.setAnticipation(null, 'drive');
+      return;
+    }
+    let urgent: TennisBall | null = null;
+    let urgentEta = Infinity;
+    for (const b of this.balls) {
+      if (!b.active || b.isDecoy || b.lastHitter === p.idx) continue;
+      const eta = b.postBounce
+        ? 0.05
+        : b.linearMode
+          ? Math.abs(p.z - b.position.z) / Math.max(1, Math.abs(b.linearVel.z))
+          : Math.max(0.06, b.duration - b.flightTime);
+      if (eta < urgentEta) {
+        urgentEta = eta;
+        urgent = b;
+      }
+    }
+    if (urgent && urgentEta < 0.55) {
+      const dist = Math.hypot(urgent.position.x - p.x, urgent.position.z - p.z);
+      if (dist < this.getSweetRadius(p) + 2.0) {
+        const antKind =
+          chargeSide === 'left'
+            ? 'slice'
+            : chargeSide === 'right'
+              ? this.kindFor('right', chargeDepth, urgent)
+              : 'drive';
+        p.rig.setAnticipation(this.handFor(p, urgent.position.x), antKind);
+        return;
+      }
+    }
+    p.rig.setAnticipation(null, 'drive');
   }
 
   private executeSwing(
@@ -3697,7 +3799,7 @@ export class GameController {
       } else if (info.dist <= 6.8 && isFreshEdge) {
         // 过早乱按挥空 → 进入硬直冷却，防止连点糊弄极窄判定窗
         p.parryWhiffTimer = PARRY_WHIFF_COOLDOWN_S;
-        p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.22);
+        p.rig.playSwing(side === 'left' ? 'slice' : 'drive', 'fore', false);
         p.rig.getRacketWorldPosition(this.tmpVec);
         this.sceneMgr.spawnSwingSlash(this.tmpVec, facingSign, side, 0x94a3b8, 0.8 * racketScale);
         if (!(this.playMode === '1p' && p.idx === 1)) {
@@ -3732,7 +3834,7 @@ export class GameController {
         if (!(this.playMode === '1p' && p.idx === 1)) {
           this.showBanner('👻 上当了！那是假球', '#d946ef', 1.0);
         }
-        p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.22);
+        p.rig.playSwing(this.kindFor(side, depth, decoyHit), this.handFor(p, decoyHit.position.x), true);
         return;
       }
     }
@@ -3779,7 +3881,7 @@ export class GameController {
       if (p.controlMode === 'motion' && !this.waitingForServe && !fromBuffer) {
         p.motionSwingBuffer = { side, depth, remaining: 0.14 };
       }
-      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.2);
+      p.rig.playSwing(side === 'left' ? 'slice' : 'drive', 'fore', false);
       p.rig.getRacketWorldPosition(this.tmpVec);
       this.sceneMgr.spawnSwingSlash(this.tmpVec, facingSign, side, 0xcbd5e1, 0.78 * racketScale);
       return;
@@ -3807,7 +3909,8 @@ export class GameController {
         this.endlessWave = 1 + Math.floor(this.endlessRallies / 5);
         this.endlessScore += 30 + this.endlessWave * 10;
       }
-      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.24);
+      p.rig.playSwing(this.kindFor(side, depth, candidate), this.handFor(p, candidate.position.x), true);
+      opp.rig.playSplitStep();
       this.sceneMgr.spawnSwingSlash(candidate.position, facingSign, side, 0xe879f9, 1.25 * racketScale);
       this.sceneMgr.spawnShockwave(candidate.position, 0xd946ef, 2.2);
       this.sceneMgr.spawnBurst(candidate.position, 0xf0abfc, 16, 6.2, 1.0);
@@ -4161,8 +4264,9 @@ export class GameController {
     }
 
     if (!isFrogDive) {
-      p.rig.playAnim(side === 'left' ? 'Swing_L' : 'Swing_R', 0.26);
+      p.rig.playSwing(this.kindFor(side, depth, candidate), this.handFor(p, candidate.position.x), true);
     }
+    opp.rig.playSplitStep();
     const slashColor =
       special === 'golden_smash'
         ? 0xfacc15
@@ -4570,7 +4674,8 @@ export class GameController {
         special: 'normal',
         tier: 0,
       });
-      p2.rig.playAnim('Swing_R', 0.28);
+      p2.rig.playSwing('drive', this.handFor(p2, p2.x), true);
+      p1.rig.playSplitStep();
       this.audio.playBounce(false);
       return;
     }
@@ -4877,6 +4982,19 @@ export class GameController {
     this.shakeAmp = Math.max(0, this.shakeAmp - dt * 1.4);
     const sx = (Math.random() - 0.5) * this.shakeAmp * 0.9;
     const sy = (Math.random() - 0.5) * this.shakeAmp * 0.6;
+
+    if (this.posePreviewState?.active) {
+      const dist = 3.25;
+      if (this.posePreviewState.view === 'side') {
+        // 角色面向 +Z，右手位于 -X；侧视相机停在 -X 正交 90° 清晰拍出持拍侧全身
+        this.cam1.position.set(-dist, 1.08, 2.2);
+      } else {
+        this.cam1.position.set(0, 1.08, 2.2 + dist);
+      }
+      this.cam1.lookAt(0, 0.92, 2.2);
+      this.cam1.fov = 39;
+      return;
+    }
 
     if (this.previewModelsMode) {
       this.cam1.position.set(0, 1.85, 8.5);
@@ -5387,6 +5505,88 @@ export class GameController {
         return { special: b.special, frogUlt: b.frogUlt, whaleUlt: b.whaleUlt };
       },
       chipMeta: CHIPS,
+      posePreview: (
+        charId: CharacterId,
+        clip: string | null,
+        t = 0,
+        view: 'front' | 'side' = 'front',
+      ) => {
+        if (clip === null) {
+          if (this.posePreviewState) {
+            const st = this.posePreviewState;
+            this.posePreviewState = null;
+            this.screen = st.savedScreen;
+            this.players[0].charId = st.savedP1Char;
+            this.players[0].rig.setCharacter(st.savedP1Char);
+            this.modelRepo.applyIfLoaded(this.players[0].rig);
+            this.players[0].rig.freezePoseForPreview(null);
+            this.players[1].charId = st.savedP2Char;
+            this.players[1].rig.setCharacter(st.savedP2Char);
+            this.modelRepo.applyIfLoaded(this.players[1].rig);
+            this.players[1].rig.root.visible = st.savedP2Visible;
+            const uiLayer = document.getElementById('ui-layer');
+            if (uiLayer) uiLayer.style.visibility = '';
+            this.emitHud();
+          }
+          return { active: false };
+        }
+        if (!this.posePreviewState) {
+          this.posePreviewState = {
+            active: true,
+            charId,
+            clip,
+            t,
+            view,
+            savedScreen: this.screen,
+            savedP1Char: this.players[0].charId,
+            savedP2Char: this.players[1].charId,
+            savedP2Visible: this.players[1].rig.root.visible,
+          };
+          const uiLayer = document.getElementById('ui-layer');
+          if (uiLayer) uiLayer.style.visibility = 'hidden';
+        }
+        const st = this.posePreviewState;
+        st.charId = charId;
+        st.clip = clip;
+        st.t = t;
+        st.view = view;
+        if (this.players[0].charId !== charId) {
+          this.players[0].charId = charId;
+          this.players[0].rig.setCharacter(charId);
+          this.modelRepo.applyIfLoaded(this.players[0].rig);
+        }
+        this.players[0].rig.root.visible = true;
+        this.players[0].rig.root.position.set(0, 0, 2.2);
+        this.players[0].rig.root.rotation.y = 0;
+        this.players[0].rig.freezePoseForPreview(clip, t);
+        this.players[1].rig.root.visible = false;
+        this.bannerTimer = 0;
+        this.bannerText = '';
+        this.callout = null;
+        this.sceneMgr.setJumbotronVisible(false);
+        this.sceneMgr.clearRoundDecals();
+        this.clearBalls();
+        this.cam1.position.set(view === 'side' ? -3.25 : 0, 1.08, view === 'side' ? 2.2 : 5.45);
+        this.cam1.lookAt(0, 0.92, 2.2);
+        this.cam1.fov = 39;
+        this.cam1.updateProjectionMatrix();
+        return { active: true, charId, clip, t, view };
+      },
+      auditClipPenetration: (charId?: CharacterId) => {
+        const list = charId ? [charId] : CHARACTER_ORDER;
+        const savedChar = this.players[0].charId;
+        const out: Record<string, ClipPenetrationEntry[]> = {};
+        for (const c of list) {
+          this.players[0].charId = c;
+          this.players[0].rig.setCharacter(c);
+          this.modelRepo.applyIfLoaded(this.players[0].rig);
+          out[c] = this.players[0].rig.auditClipsPenetration();
+        }
+        this.players[0].charId = savedChar;
+        this.players[0].rig.setCharacter(savedChar);
+        this.modelRepo.applyIfLoaded(this.players[0].rig);
+        return out;
+      },
       refreshRecords: () => {
         this.cachedRecords = this.loadRecords();
         this.emitHud();

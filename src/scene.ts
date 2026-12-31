@@ -236,8 +236,8 @@ export class SceneManager {
       preserveDrawingBuffer: false,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false; // 单帧仅更新 1 次，双相机共享阴影
@@ -1202,18 +1202,20 @@ export class SceneManager {
     }
     iceG.visible = false;
 
-    // 熔岩火山馆：硬朗黑曜石六棱玄武岩柱 + 灼亮熔岩裂隙环与底部裂缝带
+    // 熔岩火山馆：硬朗深暖火山岩六棱柱 + 双道灼亮熔岩裂隙环与暖红背光，杜绝死黑轮廓
     const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x161113,
-      roughness: 0.56,
-      metalness: 0.38,
+      color: 0x3b2422,
+      emissive: 0x260c06,
+      emissiveIntensity: 0.45,
+      roughness: 0.62,
+      metalness: 0.25,
       flatShading: true,
     });
     const lavaMat = new THREE.MeshStandardMaterial({
       color: 0xfb923c,
-      emissive: 0xff4500,
-      emissiveIntensity: 1.75,
-      roughness: 0.3,
+      emissive: 0xff5500,
+      emissiveIntensity: 1.85,
+      roughness: 0.28,
     });
     const rockCoords: Array<[number, number, number, number]> = [
       [-18, -11, 5.2, 1.35], [-19.8, -2, 6.8, 1.65], [-18.2, 6, 4.6, 1.3],
@@ -1225,14 +1227,20 @@ export class SceneManager {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.72, r, h, 6), rockMat);
       col.position.set(x, h * 0.46, z);
       volcanoG.add(col);
-      const seam = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.91, r * 0.96, 0.24, 6), lavaMat);
+      const seam = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.91, r * 0.96, 0.26, 6), lavaMat);
       seam.position.set(x, h * 0.28, z);
       volcanoG.add(seam);
+      const seamTop = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.79, r * 0.84, 0.2, 6), lavaMat);
+      seamTop.position.set(x, h * 0.68, z);
+      volcanoG.add(seamTop);
       const lavaRing = new THREE.Mesh(new THREE.RingGeometry(r * 0.96, r * 1.48, 6), lavaMat);
       lavaRing.rotation.x = -Math.PI / 2;
       lavaRing.position.set(x, 0.08, z);
       volcanoG.add(lavaRing);
     }
+    const volcanoGlow = new THREE.PointLight(0xff5b1c, 3.2, 34, 1.4);
+    volcanoGlow.position.set(0, 6.5, -19.5);
+    volcanoG.add(volcanoGlow);
     volcanoG.visible = false;
 
     this.themePropGroups = { neon: neonG, ice: iceG, volcano: volcanoG };

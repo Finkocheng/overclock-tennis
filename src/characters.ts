@@ -2,28 +2,175 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import {
+  LOOP_CLIPS,
+  LocoClipName,
+  SWING_CLIP_META,
+  SwingClipName,
+  buildTennisClips,
+  calibrateRigFromGlb,
+} from './tennisAnims';
 import { AnimStateKey, CHARACTER_ORDER, CHARACTERS, CharacterId, PlayerIndex } from './types';
 
-// 通用公开动作库（Mesh2Motion / Quaternius / Mixamo / 混元）Clip 名称模糊映射表
-const ANIM_ALIAS_MAP: Record<AnimStateKey, string[]> = {
-  Idle: ['Idle', 'idle', 'Standing', 'Breath', 'Wait', 'Idle_Neutral', 'Combat_Idle'],
-  Run: ['Run', 'run', 'Jog', 'Sprint', 'Walk', 'Locomotion', 'FastRun'],
-  ServeToss: ['ServeToss', 'Throw', 'Cast', 'Jump', 'Serve'],
-  Charge_L: ['Charge_L', 'Guard', 'Prepare', 'Idle'],
-  Charge_R: ['Charge_R', 'Charge', 'Prepare', 'Idle'],
-  Swing_L: ['Swing_L', 'Slash', 'Attack_1', 'Attack', 'Forehand', 'Punch_L', 'Swing'],
-  Swing_R: ['Swing_R', 'HeavyAttack', 'Attack_2', 'Slash', 'Attack', 'Backhand', 'Smash', 'Swing'],
-  Block: ['Block', 'Guard', 'Defend', 'Parry'],
-  PerfectParry: ['PerfectParry', 'Parry', 'Slash', 'Counter', 'Attack_2', 'Swing_R'],
-  UltCharge: ['UltCharge', 'PowerUp', 'Charge', 'Cast', 'Spell'],
-  Frozen: ['Frozen', 'Idle'],
-  HitWall: ['HitWall', 'Hit', 'Damage', 'Impact', 'Knockback', 'Fall', 'Death'],
-  Shock: ['Shock', 'Hit', 'Stun', 'Electric'],
-  Dive_MissHand: ['Dive_MissHand', 'Hit', 'Damage', 'Dive', 'Stumble'],
-  Win: ['Win', 'Victory', 'Cheer', 'Wave', 'Celebrate', 'Dance', 'Emote'],
-};
+export type SwingKind = 'drive' | 'slice' | 'smash' | 'serve' | 'parry';
+export type SwingHand = 'fore' | 'back';
+
+export interface ClipPenetrationEntry {
+  clip: string;
+  minHandDist: number;
+  minRacketDist: number;
+  headR: number;
+  pass: boolean;
+}
 
 const RIGHT_HAND_BONE_RE = /(socket_racket_r|mixamorig:?righthand|right.?hand|hand[._-]?r\b|wrist[._-]?r\b|r_hand)/i;
+const OUTLINE_COLOR_HEX = 0x2a2038;
+const RIBBON_SAMPLES = 10;
+
+let sharedToonGradientMap: THREE.DataTexture | null = null;
+function getToonGradientMap(): THREE.DataTexture {
+  if (sharedToonGradientMap) return sharedToonGradientMap;
+  // 3 阶卡通色阶：0.62 / 0.86 / 1.0，必须使用 NoColorSpace 防止 sRGB 解码把暗部压成黑块
+  const data = new Uint8Array([158, 158, 158, 255, 219, 219, 219, 255, 255, 255, 255, 255]);
+  const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  sharedToonGradientMap = tex;
+  return tex;
+}
+
+function ensureOutlineNormalAttribute(geo: THREE.BufferGeometry): void {
+  if (geo.userData.hasOutlineNormal) return;
+  const pos = geo.attributes.position;
+  if (!pos) return;
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const nrm = geo.attributes.normal;
+  const acc = new Map<string, [number, number, number]>();
+  const count = pos.count;
+
+  for (let i = 0; i < count; i++) {
+    const key = `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+    const prev = acc.get(key);
+    const nx = nrm.getX(i);
+    const ny = nrm.getY(i);
+    const nz = nrm.getZ(i);
+    if (prev) {
+      prev[0] += nx;
+      prev[1] += ny;
+      prev[2] += nz;
+    } else {
+      acc.set(key, [nx, ny, nz]);
+    }
+  }
+
+  const out = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const key = `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+    const sum = acc.get(key)!;
+    let lx = sum[0];
+    let ly = sum[1];
+    let lz = sum[2];
+    const len = Math.hypot(lx, ly, lz);
+    if (len < 1e-6) {
+      lx = nrm.getX(i);
+      ly = nrm.getY(i);
+      lz = nrm.getZ(i);
+      const l2 = Math.hypot(lx, ly, lz);
+      if (l2 > 1e-6) {
+        lx /= l2;
+        ly /= l2;
+        lz /= l2;
+      } else {
+        lx = 0;
+        ly = 1;
+        lz = 0;
+      }
+    } else {
+      lx /= len;
+      ly /= len;
+      lz /= len;
+    }
+    out[i * 3] = lx;
+    out[i * 3 + 1] = ly;
+    out[i * 3 + 2] = lz;
+  }
+
+  geo.setAttribute('aOutlineNormal', new THREE.BufferAttribute(out, 3));
+  geo.userData.hasOutlineNormal = true;
+}
+
+function makeToonMaterial(src: THREE.Material, charId: CharacterId): THREE.MeshToonMaterial {
+  const std = src as THREE.MeshStandardMaterial;
+  const map = std.map ?? null;
+  if (map) {
+    map.anisotropy = 4;
+  }
+  const mat = new THREE.MeshToonMaterial({
+    map,
+    color: 0xffffff,
+    gradientMap: getToonGradientMap(),
+    side: THREE.DoubleSide,
+    transparent: Boolean(std.transparent),
+    opacity: typeof std.opacity === 'number' ? std.opacity : 1,
+    alphaTest: typeof std.alphaTest === 'number' ? std.alphaTest : 0,
+  });
+  const rimColor = new THREE.Color(CHARACTERS[charId].accentColor);
+  const rimStrength = charId === 'lion' ? '0.45' : '0.34';
+  const darkLiftCode =
+    charId === 'lion'
+      ? 'float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));\nfloat darkMask = smoothstep(0.28, 0.05, lum);\noutgoingLight = mix(outgoingLight, outgoingLight * vec3(1.28, 1.02, 0.80) + vec3(0.058, 0.026, 0.012), darkMask * 0.86);\n'
+      : '';
+  mat.customProgramCacheKey = () => (charId === 'lion' ? 'toon-rim-lion-v3' : 'toon-rim-v3');
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = { value: rimColor };
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'void main() {',
+      'uniform vec3 uRimColor;\nvoid main() {',
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `${darkLiftCode}float rimNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);\noutgoingLight += uRimColor * smoothstep(0.55, 0.75, 1.0 - rimNdv) * ${rimStrength};\n#include <opaque_fragment>`,
+    );
+  };
+  return mat;
+}
+
+function createOutlineMaterial(outlineWidthLocal: number, zBiasLocal: number, polyOffset = 3.0): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({
+    color: OUTLINE_COLOR_HEX,
+    side: THREE.BackSide,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: polyOffset,
+    polygonOffsetUnits: polyOffset,
+  });
+  mat.userData.isOutline = true;
+  mat.customProgramCacheKey = () => 'skinned-outline-v2';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uOutlineWidth = { value: outlineWidthLocal };
+    shader.uniforms.uOutlineBias = { value: zBiasLocal };
+    shader.vertexShader = shader.vertexShader.replace(
+      'void main() {',
+      'attribute vec3 aOutlineNormal;\nuniform float uOutlineWidth;\nuniform float uOutlineBias;\nvoid main() {',
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <beginnormal_vertex>',
+      'vec3 objectNormal = vec3( aOutlineNormal );',
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <skinning_vertex>',
+      '#include <skinning_vertex>\ntransformed += normalize( objectNormal + vec3( 1e-6 ) ) * uOutlineWidth;',
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <project_vertex>',
+      '#include <project_vertex>\nmvPosition.z -= uOutlineBias;\ngl_Position = projectionMatrix * mvPosition;',
+    );
+  };
+  return mat;
+}
 
 const RACKET_REST_OFFSETS: Record<CharacterId, [number, number, number]> = {
   penguin: [0.42, 0.66, 0.16],
@@ -63,56 +210,83 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 }
 
 interface FlashMatEntry {
-  mat: THREE.MeshStandardMaterial;
+  mat: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
   baseEmissive: THREE.Color;
   baseIntensity: number;
 }
 
+function createRacketOutlineMat(): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({ color: OUTLINE_COLOR_HEX, side: THREE.BackSide });
+  mat.userData.isOutline = true;
+  return mat;
+}
+
 function createRacketMesh(accentHex: number): THREE.Group {
   const g = new THREE.Group();
+  const grad = getToonGradientMap();
+  const outlineMat = createRacketOutlineMat();
+
+  const handleGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.42, 12);
   const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.038, 0.42, 12),
-    new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.62, metalness: 0.18 }),
+    handleGeo,
+    new THREE.MeshToonMaterial({ color: 0x162033, gradientMap: grad }),
   );
   handle.position.y = 0.21;
   g.add(handle);
+  const handleOut = new THREE.Mesh(handleGeo, outlineMat);
+  handleOut.position.y = 0.21;
+  handleOut.scale.set(1.16, 1.02, 1.16);
+  g.add(handleOut);
 
+  const gripCapGeo = new THREE.CylinderGeometry(0.044, 0.040, 0.055, 12);
   const gripCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.044, 0.040, 0.055, 12),
-    new THREE.MeshStandardMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.22, roughness: 0.35 }),
+    gripCapGeo,
+    new THREE.MeshToonMaterial({ color: accentHex, emissive: accentHex, emissiveIntensity: 0.22, gradientMap: grad }),
   );
   gripCap.position.y = 0.02;
   g.add(gripCap);
 
+  const throatGeo = new THREE.ConeGeometry(0.10, 0.22, 10);
   const throat = new THREE.Mesh(
-    new THREE.ConeGeometry(0.10, 0.22, 10),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.34, metalness: 0.58 }),
+    throatGeo,
+    new THREE.MeshToonMaterial({ color: 0x24344d, gradientMap: grad }),
   );
   throat.rotation.x = Math.PI;
-  throat.scale.set(1, 1, 0.32);
+  throat.scale.set(1, 1, 0.34);
   throat.position.y = 0.5;
   g.add(throat);
+  const throatOut = new THREE.Mesh(throatGeo, outlineMat);
+  throatOut.rotation.x = Math.PI;
+  throatOut.scale.set(1.12, 1.06, 0.42);
+  throatOut.position.y = 0.5;
+  g.add(throatOut);
 
-  // 深碳灰金属拍框底 + 亮色外涂装圈
+  // 三渲二深碳灰拍框底 + 亮色涂装圈 + BackSide 描边外壳
+  const frameBaseGeo = new THREE.TorusGeometry(0.275, 0.025, 12, 32);
   const frameBase = new THREE.Mesh(
-    new THREE.TorusGeometry(0.275, 0.024, 12, 32),
-    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.32, metalness: 0.68 }),
+    frameBaseGeo,
+    new THREE.MeshToonMaterial({ color: 0x25344d, gradientMap: grad }),
   );
   frameBase.scale.set(0.86, 1.15, 1.0);
   frameBase.position.y = 0.85;
   frameBase.castShadow = true;
   g.add(frameBase);
 
+  const frameOut = new THREE.Mesh(frameBaseGeo, outlineMat);
+  frameOut.scale.set(0.86 * 1.06, 1.15 * 1.06, 1.12);
+  frameOut.position.y = 0.85;
+  g.add(frameOut);
+
   const frameAccent = new THREE.Mesh(
-    new THREE.TorusGeometry(0.285, 0.011, 10, 32),
-    new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.28, metalness: 0.45 }),
+    new THREE.TorusGeometry(0.286, 0.012, 10, 32),
+    new THREE.MeshToonMaterial({ color: accentHex, gradientMap: grad }),
   );
   frameAccent.scale.set(0.86, 1.15, 1.0);
   frameAccent.position.y = 0.85;
   g.add(frameAccent);
 
   // 拍面网格弦
-  const stringMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.58 });
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.7 });
   for (let i = -2; i <= 2; i++) {
     const v = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.58, 0.008), stringMat);
     v.position.set(i * 0.08, 0.85, 0);
@@ -641,6 +815,52 @@ export class CharacterRig {
   private shockArcGroup = new THREE.Group();
   private elapsed = 0;
 
+  // 零 GC 网球动作状态机 + 分层混合 + 拍面弧光拖尾
+  private glbModelScale = 1;
+  private glbHeadBounds = { neckLocalY: 0.4, topLocalY: 0.9 };
+  private locoClip: LocoClipName = 'Ready';
+  private locoSpeed = 0;
+  private splitStepTimer = 0;
+  private activeLocoAction: THREE.AnimationAction | null = null;
+  private activeSwingClip: SwingClipName | null = null;
+  private activeSwingUseUpper = false;
+  private activeSwingAction: THREE.AnimationAction | null = null;
+  private swingRemaining = 0;
+  private swingTimeScale = 1;
+  private swingContactStart = 0;
+  private swingContactEnd = 0;
+  private swingElapsed = 0;
+  private activeOverrideClip: 'Win' | 'UltCharge' | 'Dive' | 'HitReact' | 'Frozen' | 'ServeToss' | null = null;
+  private overrideTimer = 0;
+  private activeOverrideAction: THREE.AnimationAction | null = null;
+  private anticipationHand: SwingHand | null = null;
+  private anticipationKind: 'drive' | 'slice' | 'smash' = 'drive';
+  private anticipationClip: SwingClipName | null = null;
+  private anticipationWeight = 0;
+  private lastAnticipationHand: SwingHand = 'fore';
+  private previewFreezeActive = false;
+
+  // 预分配拍面拖尾 ribbon 缓冲区（零 GC）
+  private ribbonMesh: THREE.Mesh;
+  private ribbonGeo: THREE.BufferGeometry;
+  private ribbonMat: THREE.MeshBasicMaterial;
+  private ribbonPositions: Float32Array;
+  private ribbonTopHistory: Float32Array;
+  private ribbonBotHistory: Float32Array;
+  private ribbonCount = 0;
+  private ribbonFade = 0;
+  private diveRibbonTimer = 0;
+  private swingArcMesh: THREE.Mesh;
+  private swingArcMat: THREE.MeshBasicMaterial;
+  private swingArcTimer = 0;
+  private swingArcDur = 0.28;
+  private swingArcStartRot = 0;
+  private swingArcSweepDir = 1;
+  private tmpTop = new THREE.Vector3();
+  private tmpBot = new THREE.Vector3();
+  private tmpHand = new THREE.Vector3();
+  private tmpRacket = new THREE.Vector3();
+
   // 运行时覆盖（支持超频乱斗同类卡牌线性叠加）
   private racketScaleTarget = 1.0;
   private racketScaleCur = 1.0;
@@ -784,19 +1004,88 @@ export class CharacterRig {
     this.shockArcGroup.visible = false;
     this.root.add(this.shockArcGroup);
 
+    // 预分配拍面弧光拖尾（10 个采样截面 = 20 顶点 = 54 索引，加色融合，零运行时 GC）
+    this.ribbonPositions = new Float32Array(RIBBON_SAMPLES * 2 * 3);
+    this.ribbonTopHistory = new Float32Array(RIBBON_SAMPLES * 3);
+    this.ribbonBotHistory = new Float32Array(RIBBON_SAMPLES * 3);
+    const indices: number[] = [];
+    for (let i = 0; i < RIBBON_SAMPLES - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    this.ribbonGeo = new THREE.BufferGeometry();
+    this.ribbonGeo.setAttribute('position', new THREE.BufferAttribute(this.ribbonPositions, 3));
+    this.ribbonGeo.setIndex(indices);
+    this.ribbonMat = new THREE.MeshBasicMaterial({
+      color: CHARACTERS[initialChar].accentColor,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.ribbonMesh = new THREE.Mesh(this.ribbonGeo, this.ribbonMat);
+    this.ribbonMesh.frustumCulled = false;
+    this.ribbonMesh.visible = false;
+    this.root.add(this.ribbonMesh);
+
+    // 预分配 155° 锐利月牙挥拍刀光弧（depthTest:false + 高 renderOrder，任何视角绝不被遮挡）
+    const arcCanvas = document.createElement('canvas');
+    arcCanvas.width = 256;
+    arcCanvas.height = 256;
+    const actx = arcCanvas.getContext('2d')!;
+    const cx = 128;
+    const cy = 128;
+    const gradArc = actx.createRadialGradient(cx, cy, 48, cx, cy, 126);
+    gradArc.addColorStop(0.0, 'rgba(255,255,255,0)');
+    gradArc.addColorStop(0.36, 'rgba(255,255,255,0.18)');
+    gradArc.addColorStop(0.68, 'rgba(255,255,255,0.82)');
+    gradArc.addColorStop(0.89, 'rgba(255,255,255,1.0)');
+    gradArc.addColorStop(0.96, 'rgba(255,255,255,0.85)');
+    gradArc.addColorStop(1.0, 'rgba(255,255,255,0)');
+    actx.fillStyle = gradArc;
+    actx.fillRect(0, 0, 256, 256);
+    const arcTex = new THREE.CanvasTexture(arcCanvas);
+    arcTex.needsUpdate = true;
+    this.swingArcMat = new THREE.MeshBasicMaterial({
+      color: CHARACTERS[initialChar].accentColor,
+      map: arcTex,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: true,
+    });
+    this.swingArcMesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 1.65, 28, 1, -Math.PI * 0.42, Math.PI * 0.85),
+      this.swingArcMat,
+    );
+    this.swingArcMesh.rotation.x = -Math.PI * 0.44;
+    this.swingArcMesh.position.set(0, 0.96, 0.16);
+    this.swingArcMesh.renderOrder = 12;
+    this.swingArcMesh.visible = false;
+    this.root.add(this.swingArcMesh);
+
     this.setCharacter(initialChar);
   }
 
   private collectFlashMaterials(obj: THREE.Object3D): void {
     this.flashMaterials = [];
-    const seen = new Set<THREE.MeshStandardMaterial>();
+    const seen = new Set<THREE.MeshStandardMaterial | THREE.MeshToonMaterial>();
     obj.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
-        if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-          const sm = m as THREE.MeshStandardMaterial;
+        if (!m || m.userData?.isOutline) continue;
+        const isStd = (m as THREE.MeshStandardMaterial).isMeshStandardMaterial;
+        const isToon = (m as THREE.MeshToonMaterial).isMeshToonMaterial;
+        if (isStd || isToon) {
+          const sm = m as THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
           if (!seen.has(sm)) {
             seen.add(sm);
             this.flashMaterials.push({
@@ -865,9 +1154,27 @@ export class CharacterRig {
     this.glbRacketPivot = null;
     this.glbMixer = null;
     this.glbActions.clear();
+    this.activeLocoAction = null;
+    this.activeSwingAction = null;
+    this.activeSwingClip = null;
+    this.activeOverrideAction = null;
+    this.activeOverrideClip = null;
+    this.swingRemaining = 0;
+    this.overrideTimer = 0;
+    this.anticipationHand = null;
+    this.anticipationClip = null;
+    this.anticipationWeight = 0;
+    this.previewFreezeActive = false;
     this.glbRacket = null;
     this.glbRacketAttachedToSocket = false;
     this.hitFlashTimer = 0;
+    this.ribbonMat.color.setHex(CHARACTERS[charId].accentColor);
+    this.ribbonMesh.visible = false;
+    this.ribbonCount = 0;
+    this.ribbonFade = 0;
+    this.swingArcMat.color.setHex(CHARACTERS[charId].accentColor);
+    this.swingArcMesh.visible = false;
+    this.swingArcTimer = 0;
 
     this.proceduralParts = buildProceduralCharacter(charId);
     this.proceduralParts.racket.scale.setScalar(this.racketScaleCur);
@@ -880,7 +1187,7 @@ export class CharacterRig {
     this.setFpvBodyHidden(this.fpvBodyHidden);
   }
 
-  public attachGlbModel(gltfScene: THREE.Object3D, animations: THREE.AnimationClip[], charId: CharacterId): void {
+  public attachGlbModel(gltfScene: THREE.Object3D, _animations: THREE.AnimationClip[], charId: CharacterId): void {
     if (this.charId !== charId) return;
     // 使用 SkeletonUtils.clone 保障带骨 SkinnedMesh 双人同角互不抢骨架
     const cloned = cloneSkinned(gltfScene);
@@ -890,6 +1197,7 @@ export class CharacterRig {
     box.getSize(size);
     const height = Math.max(0.1, size.y);
     const scale = 1.65 / height;
+    this.glbModelScale = scale;
     cloned.scale.setScalar(scale);
     cloned.updateMatrixWorld(true);
     const scaledBox = new THREE.Box3().setFromObject(cloned);
@@ -899,50 +1207,65 @@ export class CharacterRig {
     cloned.position.z -= center.z;
     cloned.position.y -= scaledBox.min.y;
 
+    // 收集静止骨骼高度用于后续穿模审计
+    const neckBone = cloned.getObjectByName('neck_01');
+    const neckW = new THREE.Vector3();
+    if (neckBone) neckBone.getWorldPosition(neckW);
+    this.glbHeadBounds = {
+      neckLocalY: neckBone ? neckW.y : 1.0,
+      topLocalY: scaledBox.max.y,
+    };
+
+    // 先把所有原网格转为三渲二 MeshToon + 轮廓光，并收集 SkinnedMesh 挂载反向外壳描边
+    const origSkinned: THREE.SkinnedMesh[] = [];
     cloned.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh && mesh.material) {
         mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        mesh.receiveShadow = false;
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
-          // 防止骨骼动画移动顶点超出初始包围盒后被视锥剔除
           mesh.frustumCulled = false;
+          origSkinned.push(mesh as THREE.SkinnedMesh);
         }
         if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map((m) => m.clone());
+          mesh.material = mesh.material.map((m) => makeToonMaterial(m, charId));
         } else {
-          mesh.material = mesh.material.clone();
-        }
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) {
-          if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-            const sm = m as THREE.MeshStandardMaterial;
-            if (charId === 'whale') {
-              // 鲸鱼姬原贴图白裙/皮肤接近纯白，压低高光溢白并拉高粗糙度，恢复腮红与蕾丝褶皱锐度
-              sm.color.setHex(0xd4dde8);
-              sm.roughness = 0.90;
-              sm.metalness = 0.0;
-              sm.envMapIntensity = 0.18;
-            } else if (charId === 'frog') {
-              sm.color.setHex(0xe8eef4);
-              sm.roughness = 0.82;
-              sm.envMapIntensity = 0.28;
-            } else {
-              sm.envMapIntensity = 0.34;
-            }
-            sm.side = THREE.DoubleSide;
-          }
+          mesh.material = makeToonMaterial(mesh.material, charId);
         }
       }
     });
 
+    // mecha 接缝与脚背碎边单独收窄描边 + 加大深度偏移；lion/whale 薄片发丝蕾丝温和收敛
+    const worldOutlineW = charId === 'mecha' ? 0.0042 : charId === 'lion' || charId === 'whale' ? 0.0056 : 0.0066;
+    const outlineWidthLocal = worldOutlineW / Math.max(0.01, scale);
+    const zBiasLocal = charId === 'mecha' ? 0.055 : charId === 'lion' || charId === 'whale' ? 0.032 : 0.018;
+    const polyOffset = charId === 'mecha' ? 4.5 : 3.0;
+    for (const skMesh of origSkinned) {
+      if (!skMesh.parent) continue;
+      ensureOutlineNormalAttribute(skMesh.geometry);
+      const outlineMat = createOutlineMaterial(outlineWidthLocal, zBiasLocal, polyOffset);
+      const outlineMesh = new THREE.SkinnedMesh(skMesh.geometry, outlineMat);
+      outlineMesh.name = `${skMesh.name}_outline`;
+      outlineMesh.position.copy(skMesh.position);
+      outlineMesh.rotation.copy(skMesh.rotation);
+      outlineMesh.scale.copy(skMesh.scale);
+      outlineMesh.bind(skMesh.skeleton, skMesh.bindMatrix);
+      outlineMesh.frustumCulled = false;
+      outlineMesh.castShadow = false;
+      outlineMesh.receiveShadow = false;
+      skMesh.parent.add(outlineMesh);
+    }
+
     const animPivot = new THREE.Group();
     animPivot.add(cloned);
 
+    // 温和增量动作校准（保持自然 A-pose 零拉丝）+ 独立刚体节点 Racket_Swing_Pivot
+    const calib = calibrateRigFromGlb(cloned, scale);
     const racket = createRacketMesh(CHARACTERS[charId].accentColor);
     racket.scale.setScalar(this.racketScaleCur);
     const racketPivot = new THREE.Group();
-    let socketR: THREE.Object3D | null = cloned.getObjectByName('Socket_Racket_R') ?? null;
+    const handR = cloned.getObjectByName('hand_r') ?? null;
+    let socketR: THREE.Object3D | null = handR ?? cloned.getObjectByName('Socket_Racket_R') ?? null;
     if (!socketR) {
       cloned.traverse((obj) => {
         if (!socketR && RIGHT_HAND_BONE_RE.test(obj.name)) {
@@ -951,18 +1274,33 @@ export class CharacterRig {
       });
     }
     if (socketR) {
-      // 补偿父级模型缩放并套用逐角色精细挂拍参数
-      const tune = GLB_SOCKET_RACKET_TUNE[charId];
+      const tuneScale = GLB_SOCKET_RACKET_TUNE[charId].scale;
       const invParentScale = scale > 0.01 ? 1 / scale : 1;
-      this.glbInvModelScale = invParentScale * tune.scale;
-      racket.scale.setScalar(this.racketScaleCur * this.glbInvModelScale);
-      racket.position.set(
-        tune.offset[0] * invParentScale,
-        tune.offset[1] * invParentScale,
-        tune.offset[2] * invParentScale,
+      this.glbInvModelScale = invParentScale * tuneScale;
+
+      // 命名必须精确匹配 tennisAnims.ts 中的 'Racket_Swing_Pivot'，以便 AnimationMixer 刚体驱动拍面朝向
+      const swingPivot = new THREE.Group();
+      swingPivot.name = 'Racket_Swing_Pivot';
+      const offWorld: [number, number, number] =
+        charId === 'whale'
+          ? [-0.12, 0.0, 0.11]
+          : charId === 'lion'
+            ? [-0.09, 0.02, 0.09]
+            : charId === 'penguin'
+              ? [-0.08, 0.02, 0.08]
+              : [-0.07, 0.02, 0.07];
+      swingPivot.position.set(
+        offWorld[0] * invParentScale,
+        offWorld[1] * invParentScale,
+        offWorld[2] * invParentScale,
       );
-      racket.rotation.set(tune.rot[0], tune.rot[1], tune.rot[2]);
-      socketR.add(racket);
+      socketR.add(swingPivot);
+
+      racket.scale.setScalar(this.racketScaleCur * this.glbInvModelScale);
+      // 手掌稳握拍柄中段（柄长 0.42m），拍面零偏转交由 Racket_Swing_Pivot 统一动画驱动
+      racket.position.set(0, -0.10 * invParentScale, 0);
+      racket.rotation.set(0, 0, 0);
+      swingPivot.add(racket);
       this.glbRacketAttachedToSocket = true;
     } else {
       this.glbInvModelScale = 1;
@@ -985,50 +1323,421 @@ export class CharacterRig {
     this.collectFlashMaterials(animPivot);
     this.setFpvBodyHidden(this.fpvBodyHidden);
 
+    // 使用代码手K夸张卡通网球动作库替换旧 GLB 内置剪辑
     this.glbActions.clear();
-    if (animations.length > 0) {
-      this.glbMixer = new THREE.AnimationMixer(cloned);
-      const findClip = (aliases: string[]): THREE.AnimationClip | null => {
-        for (const a of aliases) {
-          const exact = animations.find((c) => c.name.toLowerCase() === a.toLowerCase());
-          if (exact) return exact;
-        }
-        for (const a of aliases) {
-          const fuzzy = animations.find((c) => c.name.toLowerCase().includes(a.toLowerCase()));
-          if (fuzzy) return fuzzy;
-        }
-        return null;
-      };
-      (Object.keys(ANIM_ALIAS_MAP) as AnimStateKey[]).forEach((stateKey) => {
-        const clip = findClip(ANIM_ALIAS_MAP[stateKey]);
-        if (clip && this.glbMixer) {
-          const action = this.glbMixer.clipAction(clip);
-          const isLoop = stateKey === 'Idle' || stateKey === 'Run' || stateKey === 'Win' || stateKey === 'UltCharge';
-          action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
-          action.clampWhenFinished = !isLoop;
-          this.glbActions.set(stateKey, action);
-        }
-      });
-      // 若无 Idle 兜底取首条剪辑，保证带骨模型默认活起来
-      if (!this.glbActions.has('Idle') && animations[0]) {
-        this.glbActions.set('Idle', this.glbMixer.clipAction(animations[0]));
-      }
-      const startAct = this.glbActions.get('Idle');
-      if (startAct) startAct.play();
+    this.activeLocoAction = null;
+    this.activeSwingAction = null;
+    this.activeSwingClip = null;
+    this.activeOverrideAction = null;
+    this.activeOverrideClip = null;
+    this.swingRemaining = 0;
+    this.overrideTimer = 0;
+    this.anticipationWeight = 0;
+    this.previewFreezeActive = false;
+
+    const tennisClips = buildTennisClips(calib);
+    this.glbMixer = new THREE.AnimationMixer(cloned);
+    tennisClips.forEach((clip, clipName) => {
+      if (!this.glbMixer) return;
+      const action = this.glbMixer.clipAction(clip);
+      const isLoop = LOOP_CLIPS.has(clipName);
+      action.setLoop(isLoop ? THREE.LoopRepeat : THREE.LoopOnce, isLoop ? Infinity : 1);
+      action.clampWhenFinished = !isLoop;
+      action.enabled = true;
+      action.setEffectiveWeight(0);
+      this.glbActions.set(clipName, action);
+    });
+
+    const readyAct = this.glbActions.get('Ready');
+    if (readyAct) {
+      readyAct.setEffectiveWeight(1);
+      readyAct.play();
+      this.activeLocoAction = readyAct;
+    }
+  }
+
+  private resolveSwingClip(kind: SwingKind, hand: SwingHand): SwingClipName {
+    if (kind === 'serve') return 'Serve';
+    if (kind === 'smash' || kind === 'parry') return 'Smash';
+    if (kind === 'slice') return hand === 'back' ? 'BackSlice' : 'ForeSlice';
+    return hand === 'back' ? 'BackDrive' : 'ForeDrive';
+  }
+
+  public setLocomotion(localX: number, localZ: number): void {
+    const spd = Math.hypot(localX, localZ);
+    this.locoSpeed = spd;
+    if (spd < 0.12) {
+      this.locoClip = 'Ready';
+    } else if (Math.abs(localX) > Math.abs(localZ) * 1.15) {
+      // 模型局部朝 +Z 时右手在 -X，因此 localX < 0 为向右滑步
+      this.locoClip = localX < 0 ? 'ShuffleR' : 'ShuffleL';
     } else {
-      this.glbMixer = null;
+      this.locoClip = 'Run';
+    }
+  }
+
+  public setAnticipation(hand: SwingHand | null, kind: 'drive' | 'slice' | 'smash' = 'drive'): void {
+    if (hand) {
+      this.lastAnticipationHand = hand;
+      this.anticipationHand = hand;
+      this.anticipationKind = kind;
+      this.anticipationClip = this.resolveSwingClip(kind, hand);
+    } else {
+      this.anticipationHand = null;
+    }
+  }
+
+  public playSplitStep(): void {
+    if (this.activeSwingAction || this.activeOverrideClip) return;
+    this.splitStepTimer = 0.25;
+    const act = this.glbActions.get('SplitStep');
+    if (act && this.glbMixer) {
+      act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+    }
+  }
+
+  public playSwing(kind: SwingKind, hand: SwingHand, connected: boolean): void {
+    this.lastAnticipationHand = hand;
+    this.activeAnim = kind === 'parry' ? 'PerfectParry' : kind === 'slice' ? 'Swing_L' : 'Swing_R';
+    const clipName = this.resolveSwingClip(kind, hand);
+    const meta = SWING_CLIP_META[clipName];
+    const ts = connected ? (kind === 'parry' ? 1.3 : 1.0) : 1.6;
+    const startT = connected ? Math.max(0, meta.contact - 0.05) : 0;
+
+    this.activeSwingClip = clipName;
+    this.activeSwingUseUpper = this.locoSpeed > 0.15;
+    this.swingTimeScale = ts;
+    this.swingRemaining = Math.max(0.12, (meta.end - startT) / ts);
+    this.swingContactStart = Math.max(0, meta.contact - 0.05);
+    this.swingContactEnd = meta.contact + 0.15;
+    this.swingElapsed = startT;
+    this.animTimer = this.swingRemaining;
+    this.anticipationWeight = 0;
+    this.activeOverrideClip = null;
+    this.overrideTimer = 0;
+    this.ribbonCount = 0;
+    this.ribbonFade = 0;
+    this.swingArcDur = kind === 'parry' ? 0.42 : 0.38;
+    this.swingArcTimer = this.swingArcDur;
+    this.swingArcSweepDir = hand === 'back' ? -1 : 1;
+    this.swingArcStartRot = hand === 'back' ? 0.55 : -0.85;
+    this.swingArcMesh.rotation.x = kind === 'smash' || kind === 'serve' ? -0.18 : -Math.PI * 0.44;
+    this.swingArcMesh.position.set(0, kind === 'smash' || kind === 'serve' ? 1.48 : 0.96, 0.16);
+
+    if (this.glbMixer) {
+      const targetName = this.activeSwingUseUpper ? `${clipName}_Upper` : clipName;
+      const next = this.glbActions.get(targetName) ?? this.glbActions.get(clipName);
+      if (next) {
+        if (this.activeSwingAction && this.activeSwingAction !== next) {
+          this.activeSwingAction.setEffectiveWeight(0);
+          this.activeSwingAction.stop();
+        }
+        next.reset();
+        next.time = startT;
+        next.setEffectiveTimeScale(ts);
+        next.setEffectiveWeight(1);
+        next.play();
+        this.activeSwingAction = next;
+      }
     }
   }
 
   public playAnim(state: AnimStateKey, duration = 0.28): void {
     this.activeAnim = state;
     this.animTimer = duration;
-    if (this.glbMixer && this.glbActions.has(state)) {
-      const next = this.glbActions.get(state)!;
-      for (const act of this.glbActions.values()) {
-        if (act !== next) act.fadeOut(0.08);
+
+    if (!this.glbMixer || this.glbActions.size === 0) return;
+
+    switch (state) {
+      case 'Swing_L':
+        this.playSwing('slice', this.lastAnticipationHand, true);
+        return;
+      case 'Swing_R':
+        this.playSwing('drive', this.lastAnticipationHand, true);
+        return;
+      case 'PerfectParry':
+        this.playSwing('parry', this.lastAnticipationHand, true);
+        return;
+      case 'ServeToss': {
+        this.activeOverrideClip = 'ServeToss';
+        this.overrideTimer = Math.max(0.18, duration);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('Serve');
+        if (act) {
+          act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
       }
-      next.reset().fadeIn(0.08).play();
+      case 'Frozen': {
+        this.activeOverrideClip = 'Frozen';
+        this.overrideTimer = Math.max(0.1, duration);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('HitReact');
+        if (act) {
+          act.reset();
+          act.time = 0.1;
+          act.setEffectiveTimeScale(0).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
+      }
+      case 'HitWall':
+      case 'Shock': {
+        this.activeOverrideClip = 'HitReact';
+        this.overrideTimer = Math.max(0.35, duration);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('HitReact');
+        if (act) {
+          act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
+      }
+      case 'Dive_MissHand': {
+        this.activeOverrideClip = 'Dive';
+        this.overrideTimer = Math.max(0.42, duration);
+        this.diveRibbonTimer = 0.34;
+        this.ribbonCount = 0;
+        // RingGeometry theta=0 默认指向本地 +X；经 p1 rotation.y=π 后变画面左侧，
+        // 因此加上 π 把月牙弧肚甩到本地 -X（画面右侧持拍侧）！
+        this.swingArcDur = 0.42;
+        this.swingArcTimer = 0.42;
+        this.swingArcSweepDir = 1;
+        this.swingArcStartRot = Math.PI - 0.55;
+        this.swingArcMesh.rotation.x = -Math.PI * 0.42;
+        this.swingArcMesh.position.set(-0.32, 0.92, 0.34);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('Dive');
+        if (act) {
+          act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
+      }
+      case 'UltCharge': {
+        this.activeOverrideClip = 'UltCharge';
+        this.overrideTimer = Math.max(0.4, duration);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('UltCharge');
+        if (act) {
+          act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
+      }
+      case 'Win': {
+        this.activeOverrideClip = 'Win';
+        this.overrideTimer = Math.max(0.6, duration);
+        this.activeSwingAction = null;
+        this.activeSwingClip = null;
+        this.swingRemaining = 0;
+        const act = this.glbActions.get('Win');
+        if (act) {
+          act.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          this.activeOverrideAction = act;
+        }
+        return;
+      }
+      default:
+        break;
+    }
+  }
+
+  public freezePoseForPreview(clipName: string | null, timeSec = 0): void {
+    if (!this.glbMixer) {
+      this.previewFreezeActive = false;
+      return;
+    }
+    if (clipName === null) {
+      this.previewFreezeActive = false;
+      this.glbActions.forEach((act) => {
+        act.stop();
+        act.setEffectiveWeight(0);
+      });
+      const readyAct = this.glbActions.get('Ready');
+      if (readyAct) {
+        readyAct.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+        this.activeLocoAction = readyAct;
+      }
+      this.glbMixer.update(0);
+      return;
+    }
+    this.previewFreezeActive = true;
+    this.ribbonMesh.visible = false;
+    this.swingArcMesh.visible = false;
+    this.glbActions.forEach((act) => {
+      act.stop();
+      act.setEffectiveWeight(0);
+    });
+    const target = this.glbActions.get(clipName) ?? this.glbActions.get('Ready');
+    if (target) {
+      target.reset();
+      target.play();
+      target.time = Math.max(0, Math.min(target.getClip().duration, timeSec));
+      target.setEffectiveTimeScale(0);
+      target.setEffectiveWeight(1);
+    }
+    this.glbMixer.update(0);
+    this.root.updateMatrixWorld(true);
+  }
+
+  public auditClipsPenetration(): ClipPenetrationEntry[] {
+    if (!this.glbMixer || !this.glbRoot) return [];
+    const savedFreeze = this.previewFreezeActive;
+    const savedRootPos = this.root.position.clone();
+    const savedRootRotY = this.root.rotation.y;
+    this.root.position.set(0, 0, 0);
+    this.root.rotation.y = 0;
+
+    const neckObj = this.glbRoot.getObjectByName('neck_01');
+    const handObj = this.glbRoot.getObjectByName('hand_r');
+    const clipsToAudit = ['Ready', 'ForeDrive', 'BackDrive', 'ForeSlice', 'BackSlice', 'Smash', 'Serve', 'Dive', 'Win'];
+    const headBaseW = new THREE.Vector3();
+    const headTopY = this.glbHeadBounds.topLocalY;
+    const results: ClipPenetrationEntry[] = [];
+
+    for (const clipName of clipsToAudit) {
+      const act = this.glbActions.get(clipName);
+      if (!act) continue;
+      const dur = act.getClip().duration;
+      let minHand = Infinity;
+      let minRacket = Infinity;
+      let headR = 0.25;
+
+      for (let t = 0; t <= dur + 1e-4; t += 0.04) {
+        this.freezePoseForPreview(clipName, Math.min(dur, t));
+        if (neckObj) neckObj.getWorldPosition(headBaseW);
+        else headBaseW.set(0, this.glbHeadBounds.neckLocalY, 0);
+
+        const headH = Math.max(0.18, headTopY - this.glbHeadBounds.neckLocalY);
+        const hCenterY = headBaseW.y + (this.charId === 'frog' ? headH * 0.48 : headH * 0.5);
+        headR = this.charId === 'frog' ? Math.max(headH * 0.45, 0.22) : headH * 0.42;
+
+        if (handObj) {
+          handObj.getWorldPosition(this.tmpHand);
+          const dH = Math.hypot(this.tmpHand.x - headBaseW.x, this.tmpHand.y - hCenterY, this.tmpHand.z - headBaseW.z);
+          if (dH < minHand) minHand = dH;
+        }
+        this.getRacketWorldPosition(this.tmpRacket);
+        const dR = Math.hypot(this.tmpRacket.x - headBaseW.x, this.tmpRacket.y - hCenterY, this.tmpRacket.z - headBaseW.z);
+        if (dR < minRacket) minRacket = dR;
+      }
+
+      results.push({
+        clip: clipName,
+        minHandDist: Number(minHand.toFixed(3)),
+        minRacketDist: Number(minRacket.toFixed(3)),
+        headR: Number(headR.toFixed(3)),
+        pass: minHand >= headR && minRacket >= headR,
+      });
+    }
+
+    this.root.position.copy(savedRootPos);
+    this.root.rotation.y = savedRootRotY;
+    if (!savedFreeze) this.freezePoseForPreview(null);
+    return results;
+  }
+
+  private updateRacketRibbon(dt: number): void {
+    if (this.diveRibbonTimer > 0) {
+      this.diveRibbonTimer = Math.max(0, this.diveRibbonTimer - dt);
+    }
+    const active =
+      !this.previewFreezeActive &&
+      this.glbRacket !== null &&
+      ((this.swingRemaining > 0 &&
+        this.swingElapsed >= this.swingContactStart &&
+        this.swingElapsed <= this.swingContactEnd) ||
+        this.diveRibbonTimer > 0);
+
+    if (active && this.glbRacket) {
+      this.root.updateMatrixWorld(true);
+      this.tmpTop.set(0, 1.15, 0);
+      this.tmpBot.set(0, 0.52, 0);
+      this.glbRacket.localToWorld(this.tmpTop);
+      this.glbRacket.localToWorld(this.tmpBot);
+      this.root.worldToLocal(this.tmpTop);
+      this.root.worldToLocal(this.tmpBot);
+
+      // 历史队列整体右移 1 槽
+      for (let i = RIBBON_SAMPLES - 1; i > 0; i--) {
+        const dst = i * 3;
+        const src = (i - 1) * 3;
+        this.ribbonTopHistory[dst] = this.ribbonTopHistory[src];
+        this.ribbonTopHistory[dst + 1] = this.ribbonTopHistory[src + 1];
+        this.ribbonTopHistory[dst + 2] = this.ribbonTopHistory[src + 2];
+        this.ribbonBotHistory[dst] = this.ribbonBotHistory[src];
+        this.ribbonBotHistory[dst + 1] = this.ribbonBotHistory[src + 1];
+        this.ribbonBotHistory[dst + 2] = this.ribbonBotHistory[src + 2];
+      }
+      this.ribbonTopHistory[0] = this.tmpTop.x;
+      this.ribbonTopHistory[1] = this.tmpTop.y;
+      this.ribbonTopHistory[2] = this.tmpTop.z;
+      this.ribbonBotHistory[0] = this.tmpBot.x;
+      this.ribbonBotHistory[1] = this.tmpBot.y;
+      this.ribbonBotHistory[2] = this.tmpBot.z;
+      this.ribbonCount = Math.min(RIBBON_SAMPLES, this.ribbonCount + 1);
+      this.ribbonFade = 0.86;
+    } else if (this.ribbonFade > 0) {
+      this.ribbonFade = Math.max(0, this.ribbonFade - (dt / 0.24) * 0.86);
+    }
+
+    if (this.ribbonFade > 0.01 && this.ribbonCount >= 2) {
+      for (let i = 0; i < RIBBON_SAMPLES; i++) {
+        const s = Math.min(i, this.ribbonCount - 1);
+        const s3 = s * 3;
+        const t = i / (RIBBON_SAMPLES - 1);
+        const tx = this.ribbonTopHistory[s3];
+        const ty = this.ribbonTopHistory[s3 + 1];
+        const tz = this.ribbonTopHistory[s3 + 2];
+        const bx = this.ribbonBotHistory[s3];
+        const by = this.ribbonBotHistory[s3 + 1];
+        const bz = this.ribbonBotHistory[s3 + 2];
+        // 尾端渐窄收束
+        const midX = (tx + bx) * 0.5;
+        const midY = (ty + by) * 0.5;
+        const midZ = (tz + bz) * 0.5;
+        const narrow = 1 - t * 0.72;
+        const vTop = i * 6;
+        const vBot = vTop + 3;
+        this.ribbonPositions[vTop] = midX + (tx - midX) * narrow;
+        this.ribbonPositions[vTop + 1] = midY + (ty - midY) * narrow;
+        this.ribbonPositions[vTop + 2] = midZ + (tz - midZ) * narrow;
+        this.ribbonPositions[vBot] = midX + (bx - midX) * narrow;
+        this.ribbonPositions[vBot + 1] = midY + (by - midY) * narrow;
+        this.ribbonPositions[vBot + 2] = midZ + (bz - midZ) * narrow;
+      }
+      (this.ribbonGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.ribbonMat.opacity = this.ribbonFade;
+      this.ribbonMesh.visible = true;
+    } else {
+      this.ribbonMesh.visible = false;
+      if (this.ribbonFade <= 0) this.ribbonCount = 0;
+    }
+
+    // 同步驱动 153° 月牙挥拍刀光弧（前 40% 保持 0.92 高亮，后 60% 流畅淡出）
+    if (this.swingArcTimer > 0 && !this.previewFreezeActive) {
+      this.swingArcTimer = Math.max(0, this.swingArcTimer - dt);
+      const u = 1 - this.swingArcTimer / Math.max(0.01, this.swingArcDur);
+      this.swingArcMesh.visible = true;
+      this.swingArcMesh.rotation.z = this.swingArcStartRot + this.swingArcSweepDir * u * 1.45;
+      const sc = (0.92 + u * 0.42) * Math.min(1.8, this.racketScaleCur);
+      this.swingArcMesh.scale.setScalar(sc);
+      const fade = u < 0.45 ? 1.0 : Math.pow(Math.max(0, 1 - (u - 0.45) / 0.55), 1.3);
+      this.swingArcMat.opacity = fade * 0.78;
+    } else {
+      this.swingArcMesh.visible = false;
     }
   }
 
@@ -1188,8 +1897,8 @@ export class CharacterRig {
       const localZ = this.diveLeanDirX * sinY + this.diveLeanDirZ * cosY;
       this.modelContainer.position.x = 0;
       this.modelContainer.position.y = arc * 1.12;
-      this.modelContainer.rotation.z = -localX * arc * 1.15;
-      this.modelContainer.rotation.x = localZ * arc * 1.05;
+      this.modelContainer.rotation.z = -localX * arc * 0.65;
+      this.modelContainer.rotation.x = localZ * arc * 0.85;
       this.modelContainer.scale.set(1 - arc * 0.08, 1 + arc * 0.14, 1 + arc * 0.08);
     } else {
       this.modelContainer.position.x = 0;
@@ -1199,18 +1908,7 @@ export class CharacterRig {
       this.modelContainer.scale.set(1, 1, 1);
     }
 
-    // 驱动 GLB 骨骼或程序化潮玩骨骼姿态
-    const hasSkeletalClip = this.glbMixer !== null && this.glbActions.has(this.activeAnim);
-    if (this.glbMixer) {
-      const targetAct = this.glbActions.get(this.activeAnim) ?? this.glbActions.get('Idle');
-      if (targetAct && !targetAct.isRunning()) {
-        for (const act of this.glbActions.values()) {
-          if (act !== targetAct) act.fadeOut(0.1);
-        }
-        targetAct.reset().fadeIn(0.1).play();
-      }
-      this.glbMixer.update(dt);
-    }
+    // 驱动代码手K网球动作库（分层混合 + 提前引拍 + 拍面拖尾）
     if (this.glbRacket) {
       const mul = this.glbRacketAttachedToSocket ? this.glbInvModelScale : 1;
       this.glbRacket.scale.setScalar(this.racketScaleCur * mul);
@@ -1218,150 +1916,131 @@ export class CharacterRig {
     }
     if (this.glbAnimPivot && !this.proceduralParts) {
       const pv = this.glbAnimPivot;
-      const rp = this.glbRacketPivot;
-      const lerpG = Math.min(1, dt * 16);
-      if (hasSkeletalClip) {
-        // 已有真实骨骼动作轨时，收敛刚体整体缩放摇晃，只保留自然微幅位移
-        pv.position.y += (0 - pv.position.y) * lerpG;
-        pv.rotation.set(0, 0, 0);
-        pv.scale.set(1, 1, 1);
-      } else {
-      pv.position.y += (Math.sin(this.elapsed * 2.8) * 0.025 - pv.position.y) * lerpG;
-      pv.rotation.x += (0 - pv.rotation.x) * lerpG;
-      pv.rotation.y += (0 - pv.rotation.y) * lerpG;
-      pv.rotation.z += (0 - pv.rotation.z) * lerpG;
-      pv.scale.set(1, 1 + Math.sin(this.elapsed * 2.8) * 0.015, 1);
+      pv.position.y = 0;
+      pv.rotation.set(0, 0, 0);
+      pv.scale.set(1, 1, 1);
 
-      if (rp) {
-        const [rx, ry, rz] = RACKET_REST_OFFSETS[this.charId];
-        rp.rotation.set(0, 0, 0);
-        rp.position.set(rx, ry, rz);
-      }
+      if (this.glbMixer && !this.previewFreezeActive) {
+        // 状态覆盖优先级（Win / UltCharge / Dive / HitReact / Frozen / ServeToss）
+        if (ultChanneling && this.activeOverrideClip !== 'UltCharge') {
+          this.playAnim('UltCharge', 0.5);
+        } else if (frozen && this.activeOverrideClip !== 'Frozen') {
+          this.playAnim('Frozen', 0.4);
+        } else if ((hitWall || shocked) && this.activeOverrideClip !== 'HitReact') {
+          this.playAnim('HitWall', 0.4);
+        }
 
-      switch (this.activeAnim) {
-        case 'Run': {
-          const s = Math.sin(this.elapsed * 14);
-          pv.position.y = Math.abs(s) * 0.15;
-          pv.rotation.x = 0.14;
-          pv.rotation.z = Math.cos(this.elapsed * 14) * 0.09;
-          pv.scale.set(1 + (1 - Math.abs(s)) * 0.05, 1 - (1 - Math.abs(s)) * 0.04, 1);
-          break;
-        }
-        case 'ServeToss': {
-          pv.position.y = 0.08;
-          pv.rotation.x = -0.18;
-          pv.rotation.y = -0.28;
-          pv.scale.set(0.96, 1.07, 0.96);
-          if (rp) {
-            rp.position.set(0.46, 1.18, -0.08);
-            rp.rotation.set(-0.65, -0.35, -0.82);
+        if (this.overrideTimer > 0) {
+          this.overrideTimer = Math.max(0, this.overrideTimer - dt);
+          if (this.overrideTimer === 0 && !ultChanneling && !frozen && !hitWall && !shocked) {
+            this.activeOverrideClip = null;
+            this.activeOverrideAction = null;
           }
-          break;
         }
-        case 'Charge_L': {
-          pv.position.y = -0.05;
-          pv.rotation.y = 0.42;
-          pv.scale.set(1.06, 0.92, 1.06);
-          if (rp) {
-            rp.position.set(-0.48, 0.86, 0.12);
-            rp.rotation.set(-0.25, 0.85, 0.65);
+
+        if (this.swingRemaining > 0) {
+          this.swingRemaining = Math.max(0, this.swingRemaining - dt);
+          this.swingElapsed += dt * this.swingTimeScale;
+          if (this.swingRemaining === 0) {
+            this.activeSwingAction = null;
+            this.activeSwingClip = null;
           }
-          break;
         }
-        case 'Charge_R': {
-          pv.position.y = -0.05;
-          pv.rotation.y = -0.42;
-          pv.scale.set(1.06, 0.92, 1.06);
-          if (rp) {
-            rp.position.set(0.55, 0.86, 0.08);
-            rp.rotation.set(-0.2, -0.85, -0.65);
-          }
-          break;
+
+        if (this.splitStepTimer > 0) {
+          this.splitStepTimer = Math.max(0, this.splitStepTimer - dt);
         }
-        case 'Swing_L': {
-          pv.rotation.y = -0.58;
-          pv.rotation.z = 0.16;
-          if (rp) {
-            rp.position.set(-0.25, 0.92, 0.45);
-            rp.rotation.set(-1.1, -0.9, 0.85);
-          }
-          break;
-        }
-        case 'Swing_R': {
-          pv.rotation.y = 0.58;
-          pv.rotation.z = -0.16;
-          if (rp) {
-            rp.position.set(0.32, 0.92, 0.45);
-            rp.rotation.set(-1.15, 0.9, -0.85);
-          }
-          break;
-        }
-        case 'PerfectParry': {
-          pv.position.y = 0.12;
-          pv.rotation.y = 0.72;
-          pv.scale.set(1.08, 1.06, 1.08);
-          if (rp) {
-            rp.position.set(0.18, 1.05, 0.62);
-            rp.rotation.set(-1.25, 0.55, -0.45);
-          }
-          break;
-        }
-        case 'UltCharge': {
-          const vib = Math.sin(this.elapsed * 32) * 0.03;
-          pv.position.y = fpvUltActive ? 0 : 0.08 + vib;
-          pv.rotation.x = fpvUltActive ? 0 : -0.14;
-          pv.scale.set(1.04, 1.04, 1.04);
-          if (rp) {
-            if (fpvUltActive) {
-              // 第一视角前景持拍蓄力特写位姿（位于眼部右前方，清晰可见拍面高举震颤）
-              rp.position.set(0.54 + vib, 0.88 + vib * 0.6, 0.78);
-              rp.rotation.set(-0.32 + vib * 1.5, -0.58, -0.42);
-            } else {
-              rp.position.set(0.52, 1.24, 0.22);
-              rp.rotation.set(-0.55, -0.5, -0.68);
+
+        // 提前引拍平滑权重渐变
+        const canAnticipate = !this.activeOverrideClip && this.swingRemaining <= 0 && !frozen && !hitWall && !shocked;
+        const targetAntW = canAnticipate && this.anticipationHand && this.anticipationClip ? 1 : 0;
+        this.anticipationWeight += (targetAntW - this.anticipationWeight) * Math.min(1, dt * 10);
+
+        const movingNow = this.locoSpeed > 0.15;
+        const upperActive = this.swingRemaining > 0 || this.anticipationWeight > 0.05;
+        const wantLayered = movingNow && upperActive && !this.activeOverrideClip;
+
+        // 1. 先归零所有权重（下一帧前会按当前活跃层精准赋值，避免旧轨道残留）
+        let keepLoco: THREE.AnimationAction | null = null;
+        let keepSwing: THREE.AnimationAction | null = null;
+        let keepAnt: THREE.AnimationAction | null = null;
+        let keepOvr: THREE.AnimationAction | null = null;
+
+        if (this.activeOverrideClip && this.activeOverrideAction) {
+          keepOvr = this.activeOverrideAction;
+        } else {
+          if (this.swingRemaining > 0 && this.activeSwingClip) {
+            const desiredSwingName = wantLayered ? `${this.activeSwingClip}_Upper` : this.activeSwingClip;
+            const swAct = this.glbActions.get(desiredSwingName) ?? this.glbActions.get(this.activeSwingClip) ?? null;
+            if (swAct) {
+              if (this.activeSwingAction && this.activeSwingAction !== swAct) {
+                swAct.reset();
+                swAct.time = Math.min(swAct.getClip().duration, this.activeSwingAction.time);
+              }
+              swAct.setEffectiveTimeScale(this.swingTimeScale);
+              swAct.setEffectiveWeight(1);
+              if (!swAct.isRunning()) swAct.play();
+              this.activeSwingAction = swAct;
+              keepSwing = swAct;
+            }
+          } else if (this.anticipationWeight > 0.02 && this.anticipationClip) {
+            const antName = wantLayered ? `${this.anticipationClip}_Upper` : this.anticipationClip;
+            const antAct = this.glbActions.get(antName) ?? this.glbActions.get(this.anticipationClip) ?? null;
+            if (antAct) {
+              const meta = SWING_CLIP_META[this.anticipationClip];
+              antAct.time = meta.windupPeak;
+              antAct.setEffectiveTimeScale(0);
+              antAct.setEffectiveWeight(this.anticipationWeight);
+              if (!antAct.isRunning()) antAct.play();
+              keepAnt = antAct;
             }
           }
-          break;
-        }
-        case 'Block': {
-          pv.position.y = -0.06;
-          pv.scale.set(1.06, 0.94, 1.04);
-          if (rp) {
-            rp.position.set(0.0, 0.82, 0.46);
-            rp.rotation.set(-0.4, 0, Math.PI * 0.45);
+
+          if (!keepSwing || wantLayered) {
+            const effectiveLoco: LocoClipName =
+              this.splitStepTimer > 0 && !movingNow
+                ? 'SplitStep'
+                : this.locoSpeed > 0.12
+                  ? this.locoClip
+                  : moveLen > 0.15
+                    ? 'Run'
+                    : 'Ready';
+            const locoName = wantLayered ? `${effectiveLoco}_Lower` : effectiveLoco;
+            const lAct = this.glbActions.get(locoName) ?? this.glbActions.get(effectiveLoco) ?? this.glbActions.get('Ready') ?? null;
+            if (lAct) {
+              const locoW = keepAnt ? Math.max(0.05, wantLayered ? 1 : 1 - this.anticipationWeight) : 1;
+              if (this.activeLocoAction && this.activeLocoAction !== lAct && lAct.isRunning() === false) {
+                lAct.reset();
+              }
+              lAct.setEffectiveTimeScale(1);
+              lAct.setEffectiveWeight(locoW);
+              if (!lAct.isRunning()) lAct.play();
+              this.activeLocoAction = lAct;
+              keepLoco = lAct;
+            }
           }
-          break;
         }
-        case 'Dive_MissHand': {
-          pv.position.y = 0.08;
-          pv.rotation.z = 0.58;
-          if (rp) rp.rotation.set(-1.35, 0, -0.9);
-          break;
+
+        if (keepOvr) {
+          keepOvr.setEffectiveWeight(1);
+          if (!keepOvr.isRunning()) keepOvr.play();
         }
-        case 'Frozen': {
-          pv.rotation.z = 0.18;
-          break;
-        }
-        case 'HitWall': {
-          pv.rotation.x = -0.32;
-          pv.scale.set(1.18, 0.88, 0.55);
-          break;
-        }
-        case 'Shock': {
-          pv.rotation.y = Math.sin(this.elapsed * 42) * 0.2;
-          break;
-        }
-        case 'Win': {
-          const j = Math.abs(Math.sin(this.elapsed * 10.5));
-          pv.position.y = j * 0.44;
-          pv.scale.set(1 - j * 0.05, 1 + j * 0.09, 1 - j * 0.05);
-          if (rp) rp.rotation.set(-0.85, 0, -0.45);
-          break;
-        }
-        default:
-          break;
+
+        this.glbActions.forEach((act) => {
+          if (act !== keepLoco && act !== keepSwing && act !== keepAnt && act !== keepOvr) {
+            const w = act.getEffectiveWeight();
+            if (w > 0.001) {
+              const nextW = Math.max(0, w - dt * 10);
+              act.setEffectiveWeight(nextW);
+              if (nextW === 0) act.stop();
+            }
+          }
+        });
+
+        this.glbMixer.update(dt);
       }
-      }
+
+      this.updateRacketRibbon(dt);
       return;
     }
 
