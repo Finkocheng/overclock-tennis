@@ -119,20 +119,23 @@ function makeToonMaterial(src: THREE.Material, charId: CharacterId): THREE.MeshT
   });
   const rimColor = new THREE.Color(CHARACTERS[charId].accentColor);
   const rimStrength = charId === 'lion' ? '0.45' : '0.34';
+  const ultGlowUniform = { value: 0 };
   const darkLiftCode =
     charId === 'lion'
       ? 'float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));\nfloat darkMask = smoothstep(0.28, 0.05, lum);\noutgoingLight = mix(outgoingLight, outgoingLight * vec3(1.28, 1.02, 0.80) + vec3(0.058, 0.026, 0.012), darkMask * 0.86);\n'
       : '';
-  mat.customProgramCacheKey = () => (charId === 'lion' ? 'toon-rim-lion-v3' : 'toon-rim-v3');
+  mat.userData.ultGlowUniform = ultGlowUniform;
+  mat.customProgramCacheKey = () => (charId === 'lion' ? 'toon-rim-lion-v4' : 'toon-rim-v4');
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = { value: rimColor };
+    shader.uniforms.uUltGlow = ultGlowUniform;
     shader.fragmentShader = shader.fragmentShader.replace(
       'void main() {',
-      'uniform vec3 uRimColor;\nvoid main() {',
+      'uniform vec3 uRimColor;\nuniform float uUltGlow;\nvoid main() {',
     );
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
-      `${darkLiftCode}float rimNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);\noutgoingLight += uRimColor * smoothstep(0.55, 0.75, 1.0 - rimNdv) * ${rimStrength};\n#include <opaque_fragment>`,
+      `${darkLiftCode}float rimNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);\nvec3 activeRimColor = mix(uRimColor, vec3(1.0, 0.84, 0.16), uUltGlow);\nfloat rimEdgeStart = mix(0.55, 0.42, uUltGlow);\nfloat rimPow = ${rimStrength} + uUltGlow * 0.92;\noutgoingLight += activeRimColor * smoothstep(rimEdgeStart, 0.78, 1.0 - rimNdv) * rimPow;\n#include <opaque_fragment>`,
     );
   };
   return mat;
@@ -207,6 +210,340 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.needsUpdate = true;
   return tex;
+}
+
+// 超级赛亚人风格黄金烈焰贴图（离屏单次生成，三叉锯齿焰舌：琥珀外沿 → 亮金主焰 → 白金焰心）
+let cachedSsjFlameTex: THREE.CanvasTexture | null = null;
+function getSsjFlameTexture(): THREE.CanvasTexture {
+  if (cachedSsjFlameTex) return cachedSsjFlameTex;
+  const w = 256;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const drawFlamePath = (scaleX: number, scaleY: number, tipOffsetX: number, baseW: number) => {
+    const cx = w * 0.5;
+    const by = h * 0.96;
+    const topY = by - h * 0.90 * scaleY;
+    const hw = baseW * scaleX;
+    ctx.beginPath();
+    ctx.moveTo(cx - hw * 0.55, by);
+    // 左外侧锯齿三叉向上窜
+    ctx.bezierCurveTo(cx - hw * 1.15, by - h * 0.16 * scaleY, cx - hw * 1.18, by - h * 0.34 * scaleY, cx - hw * 0.78, by - h * 0.50 * scaleY);
+    ctx.quadraticCurveTo(cx - hw * 0.94, by - h * 0.62 * scaleY, cx - hw * 0.62 + tipOffsetX * 0.4, by - h * 0.72 * scaleY);
+    ctx.quadraticCurveTo(cx - hw * 0.38, by - h * 0.64 * scaleY, cx - hw * 0.28, by - h * 0.58 * scaleY);
+    // 中央主焰尖
+    ctx.bezierCurveTo(cx - hw * 0.34, by - h * 0.74 * scaleY, cx - hw * 0.14 + tipOffsetX, by - h * 0.86 * scaleY, cx + tipOffsetX, topY);
+    ctx.bezierCurveTo(cx + hw * 0.18 + tipOffsetX, by - h * 0.84 * scaleY, cx + hw * 0.34, by - h * 0.72 * scaleY, cx + hw * 0.28, by - h * 0.55 * scaleY);
+    // 右侧锯齿副焰尖
+    ctx.quadraticCurveTo(cx + hw * 0.48, by - h * 0.62 * scaleY, cx + hw * 0.68 + tipOffsetX * 0.3, by - h * 0.70 * scaleY);
+    ctx.quadraticCurveTo(cx + hw * 0.94, by - h * 0.56 * scaleY, cx + hw * 0.80, by - h * 0.44 * scaleY);
+    ctx.bezierCurveTo(cx + hw * 1.14, by - h * 0.30 * scaleY, cx + hw * 1.12, by - h * 0.14 * scaleY, cx + hw * 0.55, by);
+    ctx.closePath();
+  };
+
+  // 第 1 层：琥珀金锐利外晕（边缘收紧、减少模糊糊团感）
+  ctx.save();
+  ctx.filter = 'blur(5px)';
+  const gOuter = ctx.createLinearGradient(0, h * 0.96, 0, h * 0.04);
+  gOuter.addColorStop(0.0, 'rgba(245, 158, 11, 0.0)');
+  gOuter.addColorStop(0.18, 'rgba(245, 158, 11, 0.72)');
+  gOuter.addColorStop(0.58, 'rgba(250, 204, 21, 0.65)');
+  gOuter.addColorStop(1.0, 'rgba(253, 224, 71, 0.0)');
+  ctx.fillStyle = gOuter;
+  drawFlamePath(0.92, 1.0, 3, 72);
+  ctx.fill();
+  ctx.restore();
+
+  // 第 2 层：高对比动漫锯齿亮金主焰舌（中段偏薄、尖端锐利冲天）
+  const gMid = ctx.createLinearGradient(0, h * 0.95, 0, h * 0.05);
+  gMid.addColorStop(0.0, 'rgba(245, 158, 11, 0.0)');
+  gMid.addColorStop(0.16, 'rgba(250, 204, 21, 0.88)');
+  gMid.addColorStop(0.55, 'rgba(253, 224, 71, 0.78)');
+  gMid.addColorStop(0.86, 'rgba(254, 240, 138, 0.52)');
+  gMid.addColorStop(1.0, 'rgba(254, 249, 195, 0.0)');
+  ctx.fillStyle = gMid;
+  drawFlamePath(0.68, 0.95, -2, 68);
+  ctx.fill();
+
+  // 第 3 层：极细锐白金焰心（防叠加白块过曝）
+  const gCore = ctx.createLinearGradient(0, h * 0.92, 0, h * 0.30);
+  gCore.addColorStop(0.0, 'rgba(255, 253, 231, 0.0)');
+  gCore.addColorStop(0.24, 'rgba(255, 253, 231, 0.70)');
+  gCore.addColorStop(0.68, 'rgba(254, 249, 195, 0.45)');
+  gCore.addColorStop(1.0, 'rgba(254, 240, 138, 0.0)');
+  ctx.fillStyle = gCore;
+  drawFlamePath(0.32, 0.62, 1, 56);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSsjFlameTex = tex;
+  return tex;
+}
+
+// 黄金气浪辐射地面环贴图（中心镂空不遮脚底投影，外缘带火焰锯齿光纹）
+let cachedGoldenHaloTex: THREE.CanvasTexture | null = null;
+function getGoldenGroundHaloTexture(): THREE.CanvasTexture {
+  if (cachedGoldenHaloTex) return cachedGoldenHaloTex;
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const cx = s * 0.5;
+  const cy = s * 0.5;
+  ctx.clearRect(0, 0, s, s);
+
+  const g = ctx.createRadialGradient(cx, cy, s * 0.26, cx, cy, s * 0.49);
+  g.addColorStop(0.0, 'rgba(250, 204, 21, 0.0)');
+  g.addColorStop(0.24, 'rgba(250, 204, 21, 0.42)');
+  g.addColorStop(0.46, 'rgba(245, 158, 11, 0.76)');
+  g.addColorStop(0.68, 'rgba(245, 158, 11, 0.42)');
+  g.addColorStop(0.90, 'rgba(245, 158, 11, 0.08)');
+  g.addColorStop(1.0, 'rgba(245, 158, 11, 0.0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, s * 0.49, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 20 道赛亚气浪辐射锯齿锋芒
+  ctx.save();
+  ctx.translate(cx, cy);
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    const len = i % 2 === 0 ? s * 0.47 : s * 0.40;
+    const hw = i % 2 === 0 ? 7.5 : 5;
+    ctx.save();
+    ctx.rotate(a);
+    const rg = ctx.createLinearGradient(0, s * 0.22, 0, len);
+    rg.addColorStop(0, 'rgba(255, 253, 231, 0.0)');
+    rg.addColorStop(0.25, 'rgba(255, 253, 231, 0.85)');
+    rg.addColorStop(0.75, 'rgba(250, 204, 21, 0.55)');
+    rg.addColorStop(1, 'rgba(245, 158, 11, 0.0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.moveTo(-hw, s * 0.22);
+    ctx.lineTo(0, len);
+    ctx.lineTo(hw, s * 0.22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedGoldenHaloTex = tex;
+  return tex;
+}
+
+interface SsjBladeEntry {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  baseY: number;
+  baseScaleX: number;
+  baseScaleY: number;
+  baseOpacity: number;
+  phase: number;
+  speed: number;
+}
+
+interface SsjSparkEntry {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  angle: number;
+  radius: number;
+  phase: number;
+  speed: number;
+  baseScale: number;
+}
+
+interface SsjUltAura {
+  group: THREE.Group;
+  outerBlades: SsjBladeEntry[];
+  innerBlades: SsjBladeEntry[];
+  sparks: SsjSparkEntry[];
+  groundRing: THREE.Mesh;
+  groundRipple: THREE.Mesh;
+  groundRippleMat: THREE.MeshBasicMaterial;
+}
+
+// 构造微弯上翘的火焰叶片（底部锚定 y=0，顶边轻微外张并沿 X 弧弯包裹身体）
+function createCurvedFlameGeo(width: number, height: number, curveDepth: number, flareTop: number): THREE.PlaneGeometry {
+  const geo = new THREE.PlaneGeometry(width, height, 3, 5);
+  geo.translate(0, height * 0.5, 0);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const u = Math.max(0, Math.min(1, y / Math.max(0.01, height)));
+    const nx = x / Math.max(0.01, width * 0.5);
+    const bend = (1 - nx * nx) * curveDepth;
+    const flare = u * u * flareTop;
+    pos.setZ(i, bend + flare);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildSsjUltAuraGroup(): SsjUltAura {
+  const group = new THREE.Group();
+  const flameTex = getSsjFlameTexture();
+  const haloTex = getGoldenGroundHaloTexture();
+
+  const outerBlades: SsjBladeEntry[] = [];
+  const innerBlades: SsjBladeEntry[] = [];
+  const sparks: SsjSparkEntry[] = [];
+
+  const outerGeo = createCurvedFlameGeo(0.76, 2.22, 0.10, 0.26);
+  const innerGeo = createCurvedFlameGeo(0.48, 1.32, 0.08, 0.12);
+
+  // 外层 12 片外扩黄金烈焰翼：正宗赛亚人「内实外虚」——环绕角色外轮廓向斜上方炸开，正前/正后中心留出清晰视窗不糊人物与球拍！
+  const bladeAngles = [
+    -2.55, -2.18, -1.78, -1.36, -0.95, -0.62,
+    0.62, 0.95, 1.36, 1.78, 2.18, 2.55,
+  ];
+  for (let i = 0; i < bladeAngles.length; i++) {
+    const angle = bladeAngles[i];
+    const absA = Math.abs(angle);
+    const isSide = absA >= 1.1 && absA <= 2.1;
+    const radius = isSide ? 0.68 : 0.72;
+    const mat = new THREE.MeshBasicMaterial({
+      map: flameTex,
+      color: i % 2 === 0 ? 0xfacc15 : 0xf59e0b,
+      transparent: true,
+      opacity: isSide ? 0.78 : 0.54,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(outerGeo, mat);
+    const baseScaleX = isSide ? 1.05 + (i % 2) * 0.18 : 0.86 + (i % 2) * 0.12;
+    const baseScaleY = isSide ? 1.08 + (i % 3) * 0.08 : 0.94 + (i % 2) * 0.10;
+    const baseY = -0.02 + (i % 2) * 0.04;
+    mesh.position.set(Math.sin(angle) * radius, baseY, Math.cos(angle) * radius);
+    // 让火焰叶片切向稍微外扭，从前/后/侧各个角度都呈炸裂轮廓而非纸片圆筒
+    mesh.rotation.y = angle + Math.PI * 0.18 * (angle >= 0 ? 1 : -1);
+    mesh.rotation.x = 0.09;
+    mesh.scale.set(baseScaleX, baseScaleY, 1);
+    mesh.renderOrder = 6;
+    group.add(mesh);
+    outerBlades.push({
+      mesh,
+      mat,
+      baseY,
+      baseScaleX,
+      baseScaleY,
+      baseOpacity: isSide ? 0.76 : 0.52,
+      phase: i * 1.17,
+      speed: 12.5 + (i % 4) * 2.1,
+    });
+  }
+
+  // 内层 4 片白金短焰（只点缀脚踝与腰部两侧，绝不挡脸或盖住躯干球拍）
+  const innerAngles = [-1.82, -1.28, 1.28, 1.82];
+  for (let i = 0; i < innerAngles.length; i++) {
+    const angle = innerAngles[i];
+    const radius = 0.58;
+    const mat = new THREE.MeshBasicMaterial({
+      map: flameTex,
+      color: 0xfff59d,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(innerGeo, mat);
+    const baseScaleX = 0.85 + (i % 2) * 0.12;
+    const baseScaleY = 0.92 + (i % 2) * 0.14;
+    const baseY = 0.02;
+    mesh.position.set(Math.sin(angle) * radius, baseY, Math.cos(angle) * radius);
+    mesh.rotation.y = angle + Math.PI * 0.5;
+    mesh.scale.set(baseScaleX, baseScaleY, 1);
+    mesh.renderOrder = 7;
+    group.add(mesh);
+    innerBlades.push({
+      mesh,
+      mat,
+      baseY,
+      baseScaleX,
+      baseScaleY,
+      baseOpacity: 0.40,
+      phase: i * 1.63 + 0.4,
+      speed: 17.5 + (i % 3) * 2.8,
+    });
+  }
+
+  // 20 枚升腾黄金气劲火花（分布外圈，锐利细长向上窜动）
+  const sparkGeo = new THREE.PlaneGeometry(0.048, 0.28);
+  for (let i = 0; i < 20; i++) {
+    const angle = (i / 20) * Math.PI * 2 + (i % 3) * 0.17;
+    const radius = 0.56 + (i % 4) * 0.14;
+    const mat = new THREE.MeshBasicMaterial({
+      color: i % 3 === 0 ? 0xfffde7 : 0xfacc15,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(sparkGeo, mat);
+    mesh.position.set(Math.sin(angle) * radius, 0.2, Math.cos(angle) * radius);
+    mesh.rotation.y = angle;
+    mesh.renderOrder = 8;
+    group.add(mesh);
+    sparks.push({
+      mesh,
+      mat,
+      angle,
+      radius,
+      phase: i / 20,
+      speed: 0.92 + (i % 5) * 0.18,
+      baseScale: 0.80 + (i % 3) * 0.24,
+    });
+  }
+
+  // 地面黄金辐射气浪底盘（中心镂空，温和金辉不过曝发白）
+  const groundRing = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.75, 2.75),
+    new THREE.MeshBasicMaterial({
+      map: haloTex,
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  groundRing.rotation.x = -Math.PI / 2;
+  groundRing.position.y = 0.045;
+  groundRing.renderOrder = 3;
+  group.add(groundRing);
+
+  // 地面周期扩散黄金气浪冲击波细环
+  const groundRippleMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.65,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const groundRipple = new THREE.Mesh(new THREE.RingGeometry(0.68, 0.82, 36), groundRippleMat);
+  groundRipple.rotation.x = -Math.PI / 2;
+  groundRipple.position.y = 0.052;
+  groundRipple.renderOrder = 4;
+  group.add(groundRipple);
+
+  group.visible = false;
+  return { group, outerBlades, innerBlades, sparks, groundRing, groundRipple, groundRippleMat };
 }
 
 interface FlashMatEntry {
@@ -791,14 +1128,16 @@ export class CharacterRig {
   private activeAnim: AnimStateKey = 'Idle';
   private animTimer = 0;
 
-  // 受击瞬闪材质缓存
+  // 受击瞬闪材质缓存 + 超级赛亚人黄金轮廓光 uniform 列表
   private flashMaterials: FlashMatEntry[] = [];
+  private ultGlowUniforms: Array<{ value: number }> = [];
+  private ultGlowCur = 0;
   private hitFlashTimer = 0;
   private hitFlashColor = new THREE.Color(0xffffff);
 
   // 状态视觉件
   private chargeArcMesh: THREE.Mesh;
-  private ultHaloMesh: THREE.Mesh;
+  private ultAura: SsjUltAura;
   private magnetHaloMesh: THREE.Mesh;
   private frogDiveHaloMesh: THREE.Mesh;
   private diveLeanTimer = 0;
@@ -900,15 +1239,9 @@ export class CharacterRig {
     this.aimPointerGroup = this.aimArrowGroup.getObjectByName('aim_pointer') ?? null;
     this.root.add(this.aimArrowGroup);
 
-    // 满能量专属光环
-    this.ultHaloMesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.86, 1.08, 36),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.85, side: THREE.DoubleSide }),
-    );
-    this.ultHaloMesh.rotation.x = -Math.PI / 2;
-    this.ultHaloMesh.position.y = 0.045;
-    this.ultHaloMesh.visible = false;
-    this.root.add(this.ultHaloMesh);
+    // 满能量超级赛亚人黄金烈焰气场 + 地面辐射气浪环
+    this.ultAura = buildSsjUltAuraGroup();
+    this.root.add(this.ultAura.group);
 
     // 超频机甲常驻磁吸光环（可视化 +30% 接球半径）
     this.magnetHaloMesh = new THREE.Mesh(
@@ -1075,13 +1408,20 @@ export class CharacterRig {
 
   private collectFlashMaterials(obj: THREE.Object3D): void {
     this.flashMaterials = [];
+    this.ultGlowUniforms = [];
     const seen = new Set<THREE.MeshStandardMaterial | THREE.MeshToonMaterial>();
+    const seenGlow = new Set<{ value: number }>();
     obj.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         if (!m || m.userData?.isOutline) continue;
+        const glowU = m.userData?.ultGlowUniform as { value: number } | undefined;
+        if (glowU && !seenGlow.has(glowU)) {
+          seenGlow.add(glowU);
+          this.ultGlowUniforms.push(glowU);
+        }
         const isStd = (m as THREE.MeshStandardMaterial).isMeshStandardMaterial;
         const isToon = (m as THREE.MeshToonMaterial).isMeshToonMaterial;
         if (isStd || isToon) {
@@ -1821,11 +2161,54 @@ export class CharacterRig {
       this.chargeArcMesh.visible = false;
     }
 
-    // 满能量脚下光环
-    this.ultHaloMesh.visible = ultReady && !fpvUltActive;
-    if (this.ultHaloMesh.visible) {
-      const pulse = 1 + Math.sin(this.elapsed * 8) * 0.08;
-      this.ultHaloMesh.scale.set(pulse, 1, pulse);
+    // 满能量超级赛亚人黄金烈焰气场（角色轮廓光 + 双层锯齿金焰 + 升腾火花 + 地面气浪）
+    const showUltAura = ultReady && !fpvUltActive;
+    if (dt === 0 && showUltAura) {
+      this.ultGlowCur = 1;
+    } else {
+      this.ultGlowCur += ((showUltAura ? 1 : 0) - this.ultGlowCur) * Math.min(1, Math.max(0.016, dt) * 8);
+    }
+    const glowPulse = this.ultGlowCur * (0.78 + 0.22 * Math.sin(this.elapsed * 12));
+    for (let i = 0; i < this.ultGlowUniforms.length; i++) {
+      this.ultGlowUniforms[i].value = glowPulse;
+    }
+    this.ultAura.group.visible = showUltAura;
+    if (showUltAura) {
+      this.ultAura.group.position.y = this.modelContainer.position.y;
+      const t = this.elapsed;
+      for (let i = 0; i < this.ultAura.outerBlades.length; i++) {
+        const b = this.ultAura.outerBlades[i];
+        const w1 = Math.sin(t * b.speed + b.phase);
+        const w2 = Math.sin(t * (b.speed * 0.63) + b.phase * 1.4);
+        b.mesh.scale.set(b.baseScaleX * (0.92 + w2 * 0.10), b.baseScaleY * (0.98 + w1 * 0.18), 1);
+        b.mesh.position.y = b.baseY + Math.max(0, w1) * 0.10;
+        b.mat.opacity = Math.max(0.18, b.baseOpacity + w1 * 0.14);
+      }
+      for (let i = 0; i < this.ultAura.innerBlades.length; i++) {
+        const b = this.ultAura.innerBlades[i];
+        const w = Math.sin(t * b.speed + b.phase);
+        b.mesh.scale.set(b.baseScaleX * (0.90 + w * 0.10), b.baseScaleY * (1.02 + w * 0.20), 1);
+        b.mesh.position.y = b.baseY + Math.max(0, w) * 0.08;
+        b.mat.opacity = Math.max(0.18, b.baseOpacity + w * 0.10);
+      }
+      for (let i = 0; i < this.ultAura.sparks.length; i++) {
+        const sp = this.ultAura.sparks[i];
+        const p = (t * sp.speed + sp.phase) % 1;
+        const a = sp.angle + p * 0.65;
+        const r = sp.radius * (0.96 - p * 0.18);
+        sp.mesh.position.set(Math.sin(a) * r, 0.12 + p * 2.35, Math.cos(a) * r);
+        sp.mesh.rotation.y = a;
+        const sy = sp.baseScale * (0.6 + p * 0.9);
+        sp.mesh.scale.set(sp.baseScale * (1 - p * 0.3), sy, 1);
+        sp.mat.opacity = Math.sin(p * Math.PI) * 0.92;
+      }
+      this.ultAura.groundRing.rotation.z += dt * 1.15;
+      const gPulse = 1 + Math.sin(t * 7.5) * 0.07;
+      this.ultAura.groundRing.scale.set(gPulse, gPulse, 1);
+      const rp = (t * 1.33) % 1;
+      const rScale = 0.72 + rp * 0.85;
+      this.ultAura.groundRipple.scale.set(rScale, rScale, 1);
+      this.ultAura.groundRippleMat.opacity = (1 - rp) * 0.72;
     }
 
     // 必杀聚能光柱与超频机甲全息瞄准框

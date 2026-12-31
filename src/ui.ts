@@ -100,6 +100,7 @@ export class UIManager {
     this.game.setPosterExporter(() => this.handleExportPoster());
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('input', this.onInput);
+    this.root.addEventListener('mouseover', this.onMouseOver);
     this.boundClick = true;
   }
 
@@ -107,8 +108,17 @@ export class UIManager {
     if (this.boundClick) {
       this.root.removeEventListener('click', this.onClick);
       this.root.removeEventListener('input', this.onInput);
+      this.root.removeEventListener('mouseover', this.onMouseOver);
     }
   }
+
+  private onMouseOver = (e: Event): void => {
+    const card = (e.target as HTMLElement | null)?.closest('.chip-card[data-action="pick-chip"]') as HTMLElement | null;
+    if (!card) return;
+    const idx = Number(card.dataset.player ?? '0') as PlayerIndex;
+    const ci = Number(card.dataset.index ?? '-1');
+    if (ci >= 0) this.game.setChipCursor(idx, ci);
+  };
 
   private onClick = (e: Event): void => {
     const target = (e.target as HTMLElement | null)?.closest('[data-action]') as HTMLElement | null;
@@ -196,7 +206,7 @@ export class UIManager {
     if (state.screen === 'chip_select') {
       const rr = state.chipRerollsLeft ?? [0, 0];
       const cb = state.chipComebackTier ?? [0, 0];
-      return `chip|${state.playMode}|${state.ruleset}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${state.chipCursor[0]}|${state.chipCursor[1]}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
+      return `chip|${state.playMode}|${state.ruleset}|${state.chipChoices[0].join(',')}|${state.chipChoices[1].join(',')}|${state.chipPicked[0] ?? ''}|${state.chipPicked[1] ?? ''}|${rr[0]}|${rr[1]}|${cb[0]}|${cb[1]}|${p0.score}|${p1.score}|${p0.chips.length}|${p1.chips.length}`;
     }
     return `over|${state.ruleset}|${state.winnerIndex ?? -1}|${p0.score}|${p1.score}|${state.matchStats?.grade ?? ''}|${state.matchStats?.endlessScore ?? 0}|${state.matchOverCursor ?? 1}`;
   }
@@ -1122,25 +1132,27 @@ export class UIManager {
   private buildChipSelect(state: GameHUDState): void {
     const rerolls = state.chipRerollsLeft ?? [0, 0];
     const comebacks = state.chipComebackTier ?? [0, 0];
+    const isTwo = state.playMode === '2p';
     const renderSide = (idx: PlayerIndex) => {
       const choices = state.chipChoices[idx];
       const picked = state.chipPicked[idx];
       const rrLeft = rerolls[idx];
       const cbTier = comebacks[idx];
+      const focusLabel = isTwo ? `P${idx + 1} 选中` : '当前选中';
       const comebackHtml =
         cbTier === 2
           ? `<div class="chip-comeback-badge tier-2">绝境翻盘加成 · 必出棱彩 + 送 1 次换一批</div>`
           : cbTier === 1
             ? `<div class="chip-comeback-badge tier-1">逆风翻盘加成 · 保底至少 2 张金/彩</div>`
-            : '';
+            : `<div class="chip-comeback-badge tier-0">常规卡池 · 选后本局不再重复出现</div>`;
       return `
-        <div class="chip-panel comeback-tier-${cbTier}">
+        <div class="chip-panel chip-player-${idx} comeback-tier-${cbTier}" data-player-panel="${idx}">
           <div class="chip-head-row">
             <h3>P${idx + 1} ${CHARACTERS[state.players[idx].charId].name} · 选一张海克斯</h3>
             <button class="chip-reroll-btn" data-action="reroll-chip" data-player="${idx}" ${picked !== null || rrLeft <= 0 ? 'disabled' : ''}>${ICONS.refresh}<span>换一批 (${rrLeft})</span></button>
           </div>
           ${comebackHtml}
-          <div class="chip-list">
+          <div class="chip-list ${picked !== null ? 'has-picked' : 'has-cursor'}">
             ${choices
               .map((cid, ci) => {
                 const c = CHIPS[cid];
@@ -1151,16 +1163,26 @@ export class UIManager {
                   : '';
                 const isSelected = picked === cid;
                 const isCursor = state.chipCursor[idx] === ci && picked === null;
-                return `<button class="chip-card rarity-${c.rarity} ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-chip="${cid}">
+                const pillText = isSelected ? '✓ 已锁定' : isCursor ? `▼ ${focusLabel}` : '';
+                const ctaText = isSelected
+                  ? '✓ 已装备此海克斯'
+                  : isCursor
+                    ? '按 A / 点击 确认选择'
+                    : picked !== null
+                      ? '未选择'
+                      : '← / → 切换至此卡';
+                return `<button class="chip-card rarity-${c.rarity} ${isSelected ? 'selected' : ''} ${isCursor ? 'cursor' : ''}" style="--chip:${c.color}" data-action="pick-chip" data-player="${idx}" data-index="${ci}" data-chip="${cid}" aria-pressed="${isCursor || isSelected}">
+                  <span class="chip-cursor-pill">${pillText}</span>
                   <span class="chip-rarity-badge ${c.rarity}">${rm.label}</span>
                   <strong>${c.name}</strong>
                   <p>${c.desc}</p>
                   ${synHtml}
+                  <span class="chip-card-cta">${ctaText}</span>
                 </button>`;
               })
               .join('')}
           </div>
-          <div class="chip-status">${picked ? `已选：【${CHIP_RARITY_META[CHIPS[picked].rarity].label}】${CHIPS[picked].name}` : '←→ 选卡 · A 确认 · X / Y / R 换一批（已选海克斯本局不再重复）'}</div>
+          <div class="chip-status">${picked ? `已选：【${CHIP_RARITY_META[CHIPS[picked].rarity].label}】${CHIPS[picked].name}` : '←→ / 鼠标移入切卡 · A / 点击确认 · X / Y / R 换一批（已选海克斯本局不再重复）'}</div>
         </div>
       `;
     };
@@ -1168,9 +1190,9 @@ export class UIManager {
     this.root.innerHTML = `
       <div class="overlay chip-overlay">
         <div id="chip-timer" class="chip-timer">海克斯三选一（${state.players[0].score} : ${state.players[1].score}）· ${Math.ceil(state.chipSelectTimer)}s</div>
-        <div class="chip-grid ${state.playMode === '2p' ? 'two-col' : 'one-col'}">
+        <div class="chip-grid ${isTwo ? 'two-col' : 'one-col'}">
           ${renderSide(0)}
-          ${state.playMode === '2p' ? renderSide(1) : ''}
+          ${isTwo ? renderSide(1) : ''}
         </div>
       </div>
     `;
@@ -1179,6 +1201,41 @@ export class UIManager {
   private patchChipSelect(state: GameHUDState): void {
     const timerEl = document.getElementById('chip-timer');
     if (timerEl) timerEl.textContent = `海克斯三选一（${state.players[0].score} : ${state.players[1].score}）· ${Math.ceil(state.chipSelectTimer)}s`;
+    const isTwo = state.playMode === '2p';
+    const panels = this.root.querySelectorAll('.chip-panel[data-player-panel]');
+    panels.forEach((panel) => {
+      const idx = Number((panel as HTMLElement).dataset.playerPanel ?? '0') as PlayerIndex;
+      const picked = state.chipPicked[idx];
+      const listEl = panel.querySelector('.chip-list');
+      if (listEl) {
+        listEl.classList.toggle('has-picked', picked !== null);
+        listEl.classList.toggle('has-cursor', picked === null);
+      }
+      const focusLabel = isTwo ? `P${idx + 1} 选中` : '当前选中';
+      const cards = panel.querySelectorAll('.chip-card[data-action="pick-chip"]');
+      cards.forEach((node) => {
+        const card = node as HTMLElement;
+        const ci = Number(card.dataset.index ?? '-1');
+        const cid = card.dataset.chip as ChipId;
+        const isSelected = picked === cid;
+        const isCursor = state.chipCursor[idx] === ci && picked === null;
+        card.classList.toggle('selected', isSelected);
+        card.classList.toggle('cursor', isCursor);
+        card.setAttribute('aria-pressed', String(isCursor || isSelected));
+        const pill = card.querySelector('.chip-cursor-pill');
+        if (pill) pill.textContent = isSelected ? '✓ 已锁定' : isCursor ? `▼ ${focusLabel}` : '';
+        const cta = card.querySelector('.chip-card-cta');
+        if (cta) {
+          cta.textContent = isSelected
+            ? '✓ 已装备此海克斯'
+            : isCursor
+              ? '按 A / 点击 确认选择'
+              : picked !== null
+                ? '未选择'
+                : '← / → 切换至此卡';
+        }
+      });
+    });
   }
 
   private buildMatchOver(state: GameHUDState): void {

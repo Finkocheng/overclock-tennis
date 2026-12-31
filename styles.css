@@ -3369,12 +3369,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .chip-panel {
+  --cursor-accent: #f97316;
   background: rgba(15, 24, 41, 0.94);
   color: var(--txt-1);
   border: 1px solid var(--line-med);
   border-radius: 14px;
-  padding: 16px;
+  padding: 18px 18px 14px;
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.48);
+}
+.chip-grid.two-col .chip-panel.chip-player-0 {
+  --cursor-accent: #0ea5e9;
+}
+.chip-grid.two-col .chip-panel.chip-player-1 {
+  --cursor-accent: #f97316;
 }
 .chip-panel.comeback-tier-1 {
   border-color: rgba(245, 158, 11, 0.55);
@@ -3382,6 +3389,18 @@ body {
 .chip-panel.comeback-tier-2 {
   border-color: rgba(236, 72, 153, 0.6);
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.48);
+}
+.chip-comeback-badge {
+  min-height: 29px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chip-comeback-badge.tier-0 {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--txt-3);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-weight: 500;
 }
 .chip-comeback-badge.tier-1 {
   background: rgba(245, 158, 11, 0.12);
@@ -3415,20 +3434,36 @@ body {
   transform: none;
 }
 
+.chip-list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  padding-top: 18px;
+  padding-bottom: 4px;
+  overflow: visible;
+}
 .chip-card {
+  position: relative;
   background: var(--surface-2);
-  border: 1px solid var(--line-soft);
-  border-top: 3px solid #94a3b8;
-  border-radius: 10px;
+  border: 2px solid var(--line-soft);
+  border-top: 4px solid #94a3b8;
+  border-radius: 12px;
   color: var(--txt-1);
-  padding: 14px 12px 12px;
+  padding: 18px 12px 12px;
+  gap: 8px;
   box-shadow: none;
   animation: none !important;
-  transition: background-color 0.14s var(--ease-ui), border-color 0.14s var(--ease-ui), transform 0.14s var(--ease-ui);
+  transition:
+    opacity 0.16s var(--ease-ui),
+    filter 0.16s var(--ease-ui),
+    background-color 0.16s var(--ease-ui),
+    border-color 0.16s var(--ease-ui),
+    transform 0.16s var(--ease-ui),
+    box-shadow 0.16s var(--ease-ui);
 }
 .chip-card.rarity-silver {
   background: rgba(24, 37, 60, 0.85);
-  border-color: rgba(148, 163, 184, 0.28);
+  border-color: rgba(148, 163, 184, 0.30);
   border-top-color: #94a3b8;
 }
 .chip-card.rarity-gold {
@@ -3444,16 +3479,119 @@ body {
   animation: none !important;
   box-shadow: none;
 }
-.chip-card.cursor,
 .chip-card:hover {
-  transform: translateY(-2px);
-  border-color: #0ea5e9;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+  transform: none;
+  border-color: inherit;
+  box-shadow: none;
+}
+/* 非选中卡明显压暗退后，形成强主体聚焦且文字仍清晰可读 */
+.chip-list.has-cursor .chip-card:not(.cursor) {
+  opacity: 0.56;
+  filter: saturate(0.62);
+  transform: scale(0.965);
+}
+.chip-list.has-picked .chip-card:not(.selected) {
+  opacity: 0.32;
+  filter: saturate(0.35);
+  transform: scale(0.95);
+}
+/* 当前选中态：白内框 + 高饱和外描边 + 抬升放大 + 顶部浮标 + 底部实心按钮 */
+.chip-card.cursor {
+  opacity: 1;
+  filter: none;
+  z-index: 4;
+  transform: translateY(-8px) scale(1.035);
+  border: 2.5px solid #ffffff;
+  border-top: 4px solid #ffffff;
+  outline: 3px solid var(--cursor-accent, #f97316);
+  outline-offset: 2px;
+  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.58);
+}
+.chip-card.rarity-silver.cursor {
+  background: #23385b;
+}
+.chip-card.rarity-gold.cursor {
+  background: #3e3017;
+}
+.chip-card.rarity-prismatic.cursor {
+  background: #322250;
 }
 .chip-card.selected {
-  border-color: #22c55e !important;
-  border-top-color: #22c55e !important;
-  background: rgba(20, 52, 36, 0.9) !important;
+  opacity: 1;
+  filter: none;
+  z-index: 4;
+  transform: translateY(-4px) scale(1.02);
+  border: 2.5px solid #4ade80 !important;
+  border-top: 4px solid #4ade80 !important;
+  outline: 3px solid #16a34a;
+  outline-offset: 2px;
+  background: rgba(20, 56, 38, 0.96) !important;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.5);
+}
+.chip-cursor-pill {
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  transform: translate(-50%, 4px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #ffffff;
+  background: var(--cursor-accent, #f97316);
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.14s var(--ease-ui), transform 0.14s var(--ease-ui);
+}
+.chip-card.cursor .chip-cursor-pill {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.chip-card.selected .chip-cursor-pill {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  background: #16a34a;
+}
+.chip-card-cta {
+  width: 100%;
+  margin-top: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--txt-3);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background-color 0.14s var(--ease-ui), color 0.14s var(--ease-ui), border-color 0.14s var(--ease-ui);
+}
+.chip-card.cursor .chip-card-cta {
+  background: var(--cursor-accent, #f97316);
+  border-color: var(--cursor-accent, #f97316);
+  color: #ffffff;
+  font-weight: 600;
+}
+.chip-card.selected .chip-card-cta {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+  font-weight: 600;
+}
+.chip-syn-tag {
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid var(--syn, #64748b);
+  padding: 3px 9px;
+}
+.chip-syn-tag.completes {
+  background: var(--syn, #f59e0b);
+  color: #ffffff;
 }
 .chip-rarity-badge {
   border-radius: 5px;
